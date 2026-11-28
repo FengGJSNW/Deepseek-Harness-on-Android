@@ -10,7 +10,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -24,7 +23,7 @@ internal val LocalGlassPress = staticCompositionLocalOf<GlassPressMotion?> { nul
 internal data class GlassPressTransform(val offset: Offset, val scaleX: Float, val scaleY: Float)
 
 /** Drawing-only movement: targets and popup anchors retain their resting bounds. */
-internal class GlassPressMotion {
+internal class GlassPressMotion(private val popup: Boolean = false) {
     var held by mutableStateOf(false)
     var drag by mutableStateOf(Offset.Zero)
     var panel by mutableStateOf(Size.Zero)
@@ -45,9 +44,16 @@ internal class GlassPressMotion {
         sequence++
     }
 
+    fun cancelPress() {
+        held = false
+        hasLifted = true
+        drag = Offset.Zero
+        sequence++
+    }
+
     suspend fun followPress() {
         if (held || !hasLifted) {
-            val rise = PrismSpring(311f, .593f, lift.floatValue, 1f, liftVelocity)
+            val rise = PrismSpring(700f, .67f, lift.floatValue, 1f, liftVelocity)
             runPrismClock { t ->
                 lift.floatValue = rise.value(t)
                 liftVelocity = rise.velocity(t)
@@ -61,7 +67,7 @@ internal class GlassPressMotion {
                 return
             }
         }
-        val fall = PrismSpring(311f, .593f, lift.floatValue, 0f, liftVelocity)
+        val fall = PrismSpring(480f, .68f, lift.floatValue, 0f, liftVelocity)
         runPrismClock { t ->
             lift.floatValue = fall.value(t)
             liftVelocity = fall.velocity(t)
@@ -76,6 +82,11 @@ internal class GlassPressMotion {
         val height = panel.height.coerceAtLeast(1f)
         val swell = 1f + lift.value * min(.25f, maxGrowth / maxOf(width, height))
         val offset = pull.value
+        if (popup) {
+            fun scale(delta: Float, extent: Float) =
+                (swell + abs(delta) * .08f / extent).coerceIn(1f, 1.006f)
+            return GlassPressTransform(offset, scale(offset.x, width), scale(offset.y, height))
+        }
         return GlassPressTransform(
             offset,
             swell * (1f + abs(offset.x) * .5f / width),
@@ -85,20 +96,34 @@ internal class GlassPressMotion {
 }
 
 internal fun glassPull(delta: Offset, panel: Size): Offset {
-    val limit = min(panel.width, panel.height).coerceAtLeast(1f) * .21875f
-    fun bend(delta: Float) = sign(delta) * limit * (1f - 1f / (abs(delta) * .55f / limit + 1f))
+    return resistedPull(delta, min(panel.width, panel.height).coerceAtLeast(1f) * .21875f, .55f)
+}
+
+internal fun popupGlassPull(delta: Offset, panel: Size, density: Float): Offset {
+    // Keep distant menu rows reachable. A taller panel has less travel, in physical dp.
+    val sizeFactor = (280f * density / panel.maxDimension.coerceAtLeast(1f)).coerceIn(.55f, 1f)
+    val limit = min(6f * density * sizeFactor, panel.minDimension.coerceAtLeast(1f) * .2f)
+    return resistedPull(delta, limit, .16f)
+}
+
+private fun resistedPull(delta: Offset, limit: Float, gain: Float): Offset {
+    fun bend(value: Float) = sign(value) * limit * (1f - 1f / (abs(value) * gain / limit + 1f))
     return Offset(bend(delta.x), bend(delta.y))
 }
 
 @Composable
-internal fun rememberGlassPress(): GlassPressMotion {
-    val motion = remember { GlassPressMotion() }
+internal fun rememberGlassPress(popup: Boolean = false): GlassPressMotion {
+    val motion = remember(popup) { GlassPressMotion(popup) }
     val density = LocalDensity.current
-    motion.maxGrowth = with(density) { 16.dp.toPx() }
+    motion.maxGrowth = with(density) { (if (popup) 1.dp else 16.dp).toPx() }
     motion.inset = with(density) { 8.dp.toPx() }
     motion.pull =
         animateOffsetAsState(
-            if (motion.held) glassPull(motion.drag, motion.panel) else Offset.Zero,
+            when {
+                !motion.held -> Offset.Zero
+                popup -> popupGlassPull(motion.drag, motion.panel, density.density)
+                else -> glassPull(motion.drag, motion.panel)
+            },
             if (motion.held) spring(1f, 2741.557f) else spring(.593f, 311f),
             label = "glass-pull",
         )
@@ -106,43 +131,75 @@ internal fun rememberGlassPress(): GlassPressMotion {
     return motion
 }
 
-/** Isolate chrome repainting while allowing the menu to record just the source ink. */
+/** Only the pointer which opened this card drives its temporary deformation. */
 @Composable
-internal fun Modifier.glassPress(motion: GlassPressMotion, enabled: Boolean = true): Modifier =
-    onSizeChanged {
-        // Glass is inset by 4dp on each side; normalize growth in the visible pane.
-        motion.panel =
-            Size(
-                (it.width - motion.inset).coerceAtLeast(1f),
-                (it.height - motion.inset).coerceAtLeast(1f),
-            )
-    }
-    .pointerInput(motion, enabled) {
-        if (!enabled) return@pointerInput
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+internal fun carriedCardPress(
+    tracking: PressMenuTracking?,
+    panel: Size,
+    ready: Boolean,
+): GlassPressMotion {
+    val motion = rememberGlassPress(popup = true)
+    val size by rememberUpdatedState(panel)
+    val active = ready && tracking?.dragging == true
+    LaunchedEffect(tracking, active) {
+        if (active && tracking != null) {
+            motion.panel = size
             motion.press()
             try {
-                do {
-                    val event = awaitPointerEvent(PointerEventPass.Final)
-                    val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (
-                        !pointer.pressed ||
-                            (pointer.isConsumed && pointer.position != pointer.previousPosition)
-                    )
-                        break
-                    motion.drag = pointer.position - down.position
-                } while (true)
+                snapshotFlow { tracking.finger - tracking.origin }.collect { motion.drag = it }
             } finally {
                 motion.held = false
                 motion.drag = Offset.Zero
             }
         }
     }
-    .then(if (LocalGlassInkCapture.current == null) Modifier.graphicsLayer() else Modifier)
-    .drawWithContent {
-        val transform = motion.transform()
-        translate(transform.offset.x, transform.offset.y) {
-            scale(transform.scaleX, transform.scaleY, center) { this@drawWithContent.drawContent() }
+    return motion
+}
+
+/** Isolate chrome repainting while allowing the menu to record just the source ink. */
+@Composable
+internal fun Modifier.glassPress(motion: GlassPressMotion, enabled: Boolean = true): Modifier {
+    val capture = LocalGlassInkCapture.current
+    return onSizeChanged {
+            // Glass is inset by 4dp on each side; normalize growth in the visible pane.
+            motion.panel =
+                Size(
+                    (it.width - motion.inset).coerceAtLeast(1f),
+                    (it.height - motion.inset).coerceAtLeast(1f),
+                )
         }
-    }
+        .pointerInput(motion, enabled) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                val down =
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                motion.press()
+                try {
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (pointer.isConsumed && pointer.position != pointer.previousPosition) {
+                            motion.cancelPress()
+                            break
+                        }
+                        if (!pointer.pressed) break
+                        motion.drag = pointer.position - down.position
+                    } while (true)
+                } finally {
+                    motion.held = false
+                    motion.drag = Offset.Zero
+                }
+            }
+        }
+        .drawWithContent {
+            if (capture?.recording == true) drawContent()
+            else {
+                val transform = motion.transform()
+                translate(transform.offset.x, transform.offset.y) {
+                    scale(transform.scaleX, transform.scaleY, center) {
+                        this@drawWithContent.drawContent()
+                    }
+                }
+            }
+        }
+}

@@ -40,10 +40,12 @@ internal enum class AlpineRelease(
 }
 
 internal enum class SandboxProfile(val title: String, val detail: String) {
-    LITE("DSHA Linux Lite", "Alpine 基础命令"),
+    LITE("DSHA Lite 2", "Vim、nano、less、jq、rg、file"),
     DEFAULT("DSHA Linux Default", "Git、Midnight Commander、SSH、Python 和 Node.js"),
     CUSTOM("DSHA Linux Custom", "选择发行版、语言与工具链"),
 }
+
+internal const val COMMON_TOOL_PACKAGES = "vim nano less jq ripgrep file ncurses-terminfo-base"
 
 internal data class SandboxPreset(
     val release: AlpineRelease = AlpineRelease.V324,

@@ -4,12 +4,13 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -37,7 +38,12 @@ internal fun SessionDrawer(
     onSettings: () -> Unit,
     onFlClash: () -> Unit,
     onSandbox: () -> Unit,
+    chatMode: Boolean = AssistantState.appMode == "chat",
 ) {
+    if (chatMode) {
+        RoleChatDrawer(onSelect, onSettings)
+        return
+    }
     val hostView = androidx.compose.ui.platform.LocalView.current
     val drawerLayer = rememberGraphicsLayer()
     val drawerBackdrop = remember(drawerLayer) { ChatBackdrop(drawerLayer, hostView) }
@@ -62,7 +68,7 @@ internal fun SessionDrawer(
     // Read session fields during composition, not a derived-state observer: session
     // construction itself writes snapshot state and may invalidate observers midway.
     val query = ""
-    val work = state.appMode == "work"
+    val work = !chatMode
     val sandboxRecords by
         remember(context) { dev.deepseek.mobile.runtime.SandboxManager.get(context) }
             .records
@@ -81,6 +87,7 @@ internal fun SessionDrawer(
             menuTitle = "移动到项目",
             placement = MenuPlacement.SelectedRow,
             toggleAnchor = true,
+            openSubmenu = { moving = c },
             anchor = { GlassMenuRow(AppIcons.FolderOpen, "移动到项目") { moving = c } },
         ) {
             val pickProject = LocalAfterMenuReturn.current
@@ -99,7 +106,7 @@ internal fun SessionDrawer(
                 }
             }
         }
-        GlassMenuDivider()
+        GlassMenuGap()
         GlassMenuRow(AppIcons.Close, "删除对话", tint = DshaSurface.danger) {
             pick { delete = c }
         }
@@ -161,35 +168,21 @@ internal fun SessionDrawer(
                 Spacer(
                     Modifier.fillMaxWidth().height(56.dp),
                 )
-                DrawerRow("FlClash", icon = AppIcons.Globe, prominent = true, click = onFlClash)
-                DrawerRow(
-                    "Sandbox",
-                    icon = AppIcons.TerminalBox,
-                    prominent = true,
-                    click = onSandbox,
-                )
-                DrawerRow("内置浏览器", icon = AppIcons.Browser, prominent = true) {
-                    navigateSettings("browser")
-                }
-                DrawerRow(
-                    "Remote",
-                    icon = AppIcons.RemoteRelay,
-                    prominent = true,
-                    click = { navigateSettings("remote") },
-                )
+                DrawerLibraryLinks()
                 Spacer(Modifier.height(12.dp))
-                if (work) {
+                run {
+                    val drag = remember(historyScroll) { DrawerSessionDrag(historyScroll) }
                     val visible =
                         state.sessions
                             .toList()
                             .filter { c ->
                                 query.isEmpty() ||
-                                    c.title.contains(query, true) ||
-                                    c.messages.any { it.text.contains(query, true) }
+                                    matchesTags(
+                                        query,
+                                        listOf(c.title, c.model, "会话") + c.messages.map { it.text },
+                                    )
                             }
-                            .map { it to it.updatedAt }
-                            .sortedByDescending { it.second }
-                            .map { it.first }
+                            .inDrawerOrder()
                     val byProject = visible.groupBy { it.projectId }
                     val projectIds = state.projects.map { it.id }.toSet()
                     val recent = visible.filter { it.projectId !in projectIds }
@@ -212,10 +205,22 @@ internal fun SessionDrawer(
                         historyScroll.scrollToItem(index)
                         revealProject = null
                     }
-                    LazyColumn(
+                    DrawerHistoryList(
+                        drag,
                         Modifier.weight(1f).chatBackdrop(drawerBackdrop),
-                        state = historyScroll,
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                        onDrop = { chat, target ->
+                            runCatching {
+                                if (
+                                    state.dropSession(chat.id, target) &&
+                                        chat.projectId.isNotEmpty()
+                                ) {
+                                    val position = chat.drawerPosition
+                                    if (position >= PROJECT_VISIBLE_CHATS)
+                                        expandedHistory[chat.projectId] = true
+                                }
+                            }
+                                .onFailure { state.error = it.message.orEmpty() }
+                        },
                     ) {
                         item(key = "projects-heading") {
                             DrawerSection("项目") {
@@ -226,10 +231,11 @@ internal fun SessionDrawer(
                             val children = byProject[project.id].orEmpty()
                             if (
                                 query.isEmpty() ||
-                                    project.title.contains(query, true) ||
+                                    matchesTags(query, listOf(project.title, "项目")) ||
                                     children.isNotEmpty()
                             ) {
-                                item(key = "project-${project.id}") {
+                                val projectKey = DrawerItem.Group(project.id)
+                                item(key = projectKey) {
                                     ProjectActions(
                                         project,
                                         projectMenu?.id == project.id,
@@ -239,7 +245,9 @@ internal fun SessionDrawer(
                                         DrawerRow(
                                             project.title,
                                             icon = SearchIcons.Projects,
-                                            modifier = Modifier.padding(top = 8.dp),
+                                            modifier =
+                                                Modifier.padding(top = 8.dp)
+                                                    .drawerDropFeedback(drag, projectKey),
                                             prominent = true,
                                             actionLabel = "项目操作：${project.title}",
                                             action = {
@@ -259,8 +267,7 @@ internal fun SessionDrawer(
                                                         fontSize = 11.sp,
                                                         modifier =
                                                             Modifier.semantics {
-                                                                contentDescription =
-                                                                    "$count 个关联 Sandbox"
+                                                                contentDescription = "$count 个关联沙箱"
                                                             },
                                                     )
                                                 if (project.id == selectedProject)
@@ -295,9 +302,10 @@ internal fun SessionDrawer(
                                             else first
                                         }
                                     shown.forEach { c ->
-                                        item(key = "project-chat-${c.id}") {
+                                        item(key = DrawerItem.Chat(c.id)) {
                                             DrawerConversationRow(
                                                 c,
+                                                drag,
                                                 indent = 38,
                                                 actions = { actions = c },
                                                 expanded = actions?.id == c.id,
@@ -326,8 +334,9 @@ internal fun SessionDrawer(
                                 }
                             }
                         }
-                        item(key = "recent-heading") {
-                            DrawerSection("最近") {
+                        val recentKey = DrawerItem.Group("")
+                        item(key = recentKey) {
+                            DrawerSection("最近", Modifier.drawerDropFeedback(drag, recentKey)) {
                                 DrawerAction("新建独立会话", icon = AppIcons.Chat) {
                                     AgentService.current?.newSession("")
                                     onSelect()
@@ -335,9 +344,10 @@ internal fun SessionDrawer(
                             }
                         }
                         recent.forEach { c ->
-                            item(key = "recent-${c.id}") {
+                            item(key = DrawerItem.Chat(c.id)) {
                                 DrawerConversationRow(
                                     c,
+                                    drag,
                                     indent = 9,
                                     actions = { actions = c },
                                     expanded = actions?.id == c.id,
@@ -354,52 +364,17 @@ internal fun SessionDrawer(
                         }
                         if (visible.isEmpty()) item { DrawerEmpty("没有找到对话") }
                     }
-                } else {
-                    val official = OfficialChatNavigation.snapshot
-                    val chats = official.sessions.filter { it.title.contains(query, true) }
-                    LazyColumn(
-                        Modifier.weight(1f).chatBackdrop(drawerBackdrop),
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                    ) {
-                        item(key = "chat-history-heading") { DrawerSection("历史对话") }
-                        if (chats.isEmpty())
-                            item {
-                                DrawerEmpty(
-                                    if (official.authenticated) "没有找到官方对话" else "登录官方账户后同步历史记录",
-                                )
-                            }
-                        chats.forEach { chat ->
-                            item(key = chat.path) {
-                                DrawerRow(chat.title, selected = official.url.endsWith(chat.path)) {
-                                    OfficialChatNavigation.open(chat.path)
-                                    onSelect()
-                                }
-                            }
-                        }
-                    }
                 }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 20.dp)
-                        .testTag("drawer-bottom-actions"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DshaButton(
-                        onClick = {
-                            if (work) AgentService.current?.newSession()
-                            else OfficialChatNavigation.newChat()
-                            onSelect()
-                        },
-                        modifier = Modifier.height(48.dp).testTag("drawer-new-chat"),
-                    ) {
-                        Icon(AppIcons.Edit, null, Modifier.size(20.dp))
-                        Text("新对话", Modifier.padding(start = 8.dp), style = PrismTypography.callout)
-                    }
-                    DshaIconButton("设置", onSettings, size = 52.dp, glass = true) {
-                        Icon(AppIcons.Settings, null, Modifier.size(22.dp), tint = WhaleInk)
-                    }
-                }
+                DrawerBottomActions(
+                    label = "新对话",
+                    primaryTag = "drawer-new-chat",
+                    onPrimary = {
+                        AgentService.current?.newSession()
+                        onSelect()
+                    },
+                    onSettings = onSettings,
+                    horizontalPadding = 12.dp,
+                )
             }
             // Keep the complete pane inside a full-size overlay for drawing AND touch hit testing.
             DrawerSearchHeader(
@@ -417,13 +392,12 @@ internal fun SessionDrawer(
                 searchButtonAlpha = searchOverlay.motion.button.value,
                 modeExpanded = modes,
                 modeMenu = {
-                    GlassMenuRow(AppIcons.Chat, "Chat", "DeepSeek 官方聊天", selected = !work) {
-                        modes = false
-                        OfficialChatNavigation.requestChat(context)
+                    val afterReturn = LocalAfterMenuReturn.current
+                    GlassMenuRow(AppIcons.Chat, "Chat", "角色与群聊", selected = !work) {
+                        afterReturn { state.switchMode("chat") }
                     }
                     GlassMenuRow(AppIcons.Terminal, "Work", "手机与终端工具", selected = work) {
-                        modes = false
-                        OfficialChatNavigation.requestWork()
+                        afterReturn { OfficialChatNavigation.requestWork() }
                     }
                 },
             ) {
@@ -433,38 +407,34 @@ internal fun SessionDrawer(
     }
     if (rename != null)
         WhaleSheet("重命名对话", close = { rename = null }) {
-            OutlinedTextField(
-                title,
-                { title = it },
-                singleLine = true,
-                shape = ContinuousShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-                visualTransformation = UprightSymbols.transformation,
-            )
-            Row(Modifier.align(Alignment.End).padding(top = 12.dp)) {
-                DshaTextButton(onClick = { rename = null }) { Text("取消") }
-                DshaTextButton(
+            DshaInputField("会话名称", title, { title = it })
+            DshaActionRow(
+                Modifier.align(Alignment.End).padding(top = 12.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                DshaTonalButton(onClick = { rename = null }) { DshaButtonLabel("取消") }
+                DshaTonalButton(
                     onClick = {
                         rename?.title = title.trim().ifEmpty { "新对话" }.take(50)
                         state.persist()
                         rename = null
                     },
                 ) {
-                    Text("保存")
+                    DshaButtonLabel("保存")
                 }
             }
         }
     if (delete != null)
         WhaleSheet("删除这段对话？", "聊天记录会从此设备移除。", { delete = null }) {
-            Row(Modifier.align(Alignment.End)) {
-                DshaTextButton(onClick = { delete = null }) { Text("取消") }
-                DshaTextButton(
+            DshaActionRow(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.End) {
+                DshaTonalButton(onClick = { delete = null }) { DshaButtonLabel("取消") }
+                DshaTonalButton(
                     onClick = {
                         AgentService.current?.deleteSession(delete!!.id)
                         delete = null
                     },
                 ) {
-                    Text("删除", color = Color(0xFFBC656B))
+                    DshaButtonLabel("删除", color = Color(0xFFBC656B))
                 }
             }
         }
@@ -481,9 +451,13 @@ internal fun SessionDrawer(
 private const val PROJECT_VISIBLE_CHATS = 5
 
 @Composable
-private fun DrawerSection(title: String, actions: @Composable RowScope.() -> Unit = {}) {
+private fun DrawerSection(
+    title: String,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
     Row(
-        Modifier.fillMaxWidth().height(42.dp).padding(start = 9.dp, end = 7.dp),
+        modifier.fillMaxWidth().height(42.dp).padding(start = 9.dp, end = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -512,6 +486,7 @@ private fun DrawerRow(
     prominent: Boolean = false,
     indent: Int = 9,
     subdued: Boolean = false,
+    struck: Boolean = false,
     actionLabel: String? = null,
     action: (() -> Unit)? = null,
     expanded: Boolean? = null,
@@ -541,7 +516,9 @@ private fun DrawerRow(
         Text(
             title,
             Modifier.weight(1f).padding(start = if (icon != null) 8.dp else 0.dp),
-            color = if (subdued) WhaleMuted else WhaleInk,
+            textDecoration =
+                if (struck) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
+            color = if (subdued || struck) WhaleMuted else WhaleInk,
             style =
                 PrismTypography.body.copy(
                     fontSize = if (prominent) 17.sp else 16.sp,
@@ -586,8 +563,9 @@ private fun DrawerAction(
 }
 
 @Composable
-private fun DrawerConversationRow(
+private fun LazyItemScope.DrawerConversationRow(
     c: Conversation,
+    drag: DrawerSessionDrag,
     indent: Int,
     actions: () -> Unit,
     expanded: Boolean,
@@ -599,6 +577,14 @@ private fun DrawerConversationRow(
     LiquidMenuAnchor(
         expanded,
         dismiss,
+        modifier =
+            Modifier.animateItem(
+                    fadeInSpec = null,
+                    placementSpec = UiSpring.disclosure(),
+                    fadeOutSpec = null,
+                )
+                .drawerDropFeedback(drag, DrawerItem.Chat(c.id))
+                .alpha(if (drag.source?.id == c.id) .28f else 1f),
         width = 272.dp,
         placement = MenuPlacement.SelectedRow,
         tag = "session-context-menu",
@@ -609,21 +595,18 @@ private fun DrawerConversationRow(
                 c.title,
                 selected = chosen,
                 indent = indent,
-                actionLabel = "会话操作：${c.title}",
-                action = { if (expanded) dismiss() else actions() },
                 trailing = {
                     if (c.sandboxEnabled)
                         Icon(
                             AppIcons.TerminalBox,
-                            "使用 Sandbox",
+                            "使用沙箱",
                             Modifier.size(15.dp),
                             tint = WhaleMuted,
                         )
                     ConversationActivityBadge(c.id)
-                    if (chosen)
-                        DrawerAction("会话操作：${c.title}", isConversation = true) {
-                            if (expanded) dismiss() else actions()
-                        }
+                    DrawerAction("更多：${c.title}", isConversation = true) {
+                        if (expanded) dismiss() else actions()
+                    }
                 },
                 click = { if (expanded) dismiss() else select() },
             )

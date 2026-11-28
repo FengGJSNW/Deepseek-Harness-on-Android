@@ -16,7 +16,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun HtmlWorkspace(file: LocalAttachment) {
+internal fun HtmlWorkspace(
+    file: LocalAttachment,
+    viewSource: () -> Unit = { WorkspaceState.open(WorkspaceTab.Document(file)) },
+) {
     val context = LocalContext.current
     var reload by remember(file.id) { mutableIntStateOf(0) }
     var error by remember(file.id, reload) { mutableStateOf("") }
@@ -39,7 +42,7 @@ internal fun HtmlWorkspace(file: LocalAttachment) {
             .testTag("workspace-html"),
     ) {
         Row(
-            Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -49,9 +52,7 @@ internal fun HtmlWorkspace(file: LocalAttachment) {
                 color = WhaleMuted,
             )
             SmallIcon(AppIcons.Reset, "刷新 HTML 预览") { reload++ }
-            SmallIcon(AppIcons.Description, "查看 HTML 源码") {
-                WorkspaceState.open(WorkspaceTab.Document(file))
-            }
+            SmallIcon(AppIcons.Description, "查看 HTML 源码", action = viewSource)
             SmallIcon(AppIcons.Download, "导出 HTML") {
                 MainActivity.current?.exportAttachment(file.id)
             }
@@ -64,7 +65,7 @@ internal fun HtmlWorkspace(file: LocalAttachment) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(error, color = WhaleMuted)
-                    DshaTextButton(onClick = { reload++ }) { Text("重新加载") }
+                    DshaTextButton(onClick = { reload++ }) { DshaButtonLabel("重新加载") }
                 }
             }
         } else if (content == null) {

@@ -31,15 +31,22 @@ class ComposerMarkdownTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     private fun setPreview(enabled: Boolean) {
-        ui.onNodeWithTag("composer-preview-toggle").performClick()
-        ui.onNodeWithText(if (enabled) "Markdown 预览" else "纯文本").performClick()
+        ui.revealComposerTool("composer-preview-toggle")
+        val isOn =
+            ui.onNodeWithTag("composer-preview-toggle")
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ToggleableState] ==
+                androidx.compose.ui.state.ToggleableState.On
+        if (isOn != enabled) ui.onNodeWithTag("composer-preview-toggle").performClick()
         if (enabled) ui.onNodeWithTag("composer-preview-toggle").assertIsOn()
         else ui.onNodeWithTag("composer-preview-toggle").assertIsOff()
     }
 
     private fun screen(content: @Composable () -> Unit) {
         ui.waitUntil(30000) { AssistantState.ready }
-        ui.runOnUiThread { ui.activity.setContent { MaterialTheme(content = content) } }
+        ui.runOnUiThread {
+            ui.activity.setContent { MaterialTheme { GlassWindowContent(content) } }
+        }
         ui.waitForIdle()
     }
 
@@ -84,17 +91,22 @@ class ComposerMarkdownTest {
             setPreview(true)
             ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
             ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            ui.revealComposerTool("composer-preview-toggle")
             ui.onNodeWithTag("composer-preview-toggle").assertIsOff()
             ui.onNodeWithTag("message-input").assertTextContains(conversation.draft)
             setPreview(true)
             ui.activityRule.scenario.recreate()
+            ui.revealComposerTool("composer-preview-toggle")
             ui.onNodeWithTag("composer-preview-toggle").assertIsOff()
             ui.onNodeWithTag("message-input").assertTextContains(conversation.draft)
             ui.onNodeWithContentDescription("会话列表").performClick()
             ui.onNodeWithText("Work").assertIsDisplayed()
             ui.onNodeWithText("Clash").assertDoesNotExist()
-            ui.onNodeWithText("Sandbox").assertIsDisplayed()
+            ui.onNodeWithTag("drawer-toolbox").assertIsDisplayed()
+            ui.onNodeWithTag("drawer-files").assertIsDisplayed()
             TestSnapshots.capture(ui, "sidebar-larger-type")
+            ui.onNodeWithTag("drawer-toolbox").performClick()
+            ui.onNodeWithText("沙箱").assertIsDisplayed()
         } finally {
             ui.runOnUiThread {
                 FontSettings.preset = previous
@@ -114,7 +126,11 @@ class ComposerMarkdownTest {
         fun height() = ui.onNodeWithTag("chat-island").fetchSemanticsNode().size.height
         val empty = height()
         ui.onNodeWithTag("composer-resize").assertDoesNotExist()
-        ui.onNodeWithTag("composer-preview-toggle").assertIsNotEnabled()
+        ui.revealComposerTool("composer-preview-toggle")
+        ui.onNodeWithTag("composer-preview-toggle").assertIsEnabled()
+        ui.onNodeWithTag("composer-preview-toggle").performClick().assertIsOn()
+        ui.onNodeWithText("纯文本").assertDoesNotExist()
+        ui.onNodeWithTag("composer-preview-toggle").performClick().assertIsOff()
         ui.runOnUiThread { conversation.draft = "第一行\n第二行\n第三行\n第四行" }
         val multiline = height()
         assertTrue("Adding lines must grow the composer", multiline > empty)
@@ -141,7 +157,7 @@ class ComposerMarkdownTest {
     }
 
     @Test
-    fun markdownToolbarToggleKeepsDraftAndSitsBetweenTerminalAndModel() {
+    fun markdownToolbarToggleKeepsDraftAndFollowsTerminalOnShelf() {
         ui.waitUntil(30000) { AssistantState.ready && DshaFonts.ready }
         val source = "## 周末的小计划\n\n- 整理 **读书笔记**\n- 写一个小工具\n- 给自己留一点时间"
         lateinit var conversation: Conversation
@@ -151,6 +167,7 @@ class ComposerMarkdownTest {
             conversation = AssistantState.addSession("")
             conversation.draft = source
         }
+        ui.revealComposerTool("toolbar-Terminal")
         val terminal =
             ui.onNodeWithTag("toolbar-Terminal", useUnmergedTree = true)
                 .fetchSemanticsNode()
@@ -160,7 +177,7 @@ class ComposerMarkdownTest {
             ui.onNodeWithTag("model-control", useUnmergedTree = true)
                 .fetchSemanticsNode()
                 .boundsInRoot
-        assertTrue(terminal.right <= toggle.left && toggle.right <= model.left)
+        assertTrue(terminal.right <= toggle.left && toggle.bottom <= model.top)
         ui.onNodeWithTag("composer-resize").assertDoesNotExist()
         ui.onNodeWithText("编辑").assertDoesNotExist()
         TestSnapshots.capture(ui, "composer-auto-edit")
@@ -209,6 +226,7 @@ class ComposerMarkdownTest {
         }
         val editor = ui.onNodeWithTag("message-input")
         editor.performClick()
+        ui.revealComposerTool("composer-preview-toggle")
         ui.awaitStableComposerTarget("composer-preview-toggle")
         fun keyboardVisible(): Boolean {
             var visible = false
@@ -275,6 +293,7 @@ class ComposerMarkdownTest {
         }
         setPreview(true)
         ui.runOnUiThread { selected = second }
+        ui.revealComposerTool("composer-preview-toggle")
         ui.onNodeWithTag("composer-preview-toggle").assertIsOff()
         ui.onNodeWithTag("message-input").assertTextEquals(second.draft)
         assertEquals("**第一份草稿**", first.draft)
@@ -308,11 +327,119 @@ class ComposerMarkdownTest {
             }
         }
         ui.onNodeWithText("selectable").performTouchInput { longClick() }
-        copy(ui.activity.getString(android.R.string.copy), "selectable")
+        copy("复制文本", "selectable")
         ui.onNodeWithText("bold").performTouchInput { longClick() }
         copy("复制文本", "bold")
         ui.onNodeWithText("bold").performTouchInput { longClick() }
         copy("复制 Markdown", "**bold**")
+    }
+
+    @Test
+    fun oneTurnSelectsAcrossReplyFragmentsWithoutReplyCopyButtons() {
+        screen {
+            Box(Modifier.padding(20.dp)) {
+                AgentTimeline(
+                    listOf(ChatEntry("assistant", "First"), ChatEntry("assistant", "Second")),
+                    showHeader = false,
+                    completed = true,
+                )
+            }
+        }
+        ui.onNodeWithContentDescription("复制回复").assertDoesNotExist()
+        val first = ui.onNodeWithText("First").fetchSemanticsNode().boundsInRoot
+        val second = ui.onNodeWithText("Second").fetchSemanticsNode().boundsInRoot
+        ui.onRoot().performTouchInput {
+            down(first.center)
+            advanceEventTime(ViewConfiguration.getLongPressTimeout() + 150L)
+            moveTo(Offset(second.right - 1f, second.center.y), delayMillis = 500)
+            up()
+        }
+        TestSnapshots.capture(ui, "reply-fragment-selection")
+        copy("复制文本", "First\nSecond")
+    }
+
+    @Test
+    fun selectionAcrossUserAndAssistantKeepsSeparateRolesInJson() {
+        val entries = listOf(ChatEntry("user", "First"), ChatEntry("assistant", "**Second**"))
+        screen {
+            Box(Modifier.safeDrawingPadding().padding(20.dp)) {
+                ConversationSelectionHost(entries) {
+                    Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                        entries.forEach { ChatMessage(it, showHeader = false) }
+                    }
+                }
+            }
+        }
+        val first = ui.onNodeWithText("First").fetchSemanticsNode().boundsInRoot
+        val second = ui.onNodeWithText("Second").fetchSemanticsNode().boundsInRoot
+        ui.onRoot().performTouchInput {
+            down(first.center)
+            advanceEventTime(ViewConfiguration.getLongPressTimeout() + 150L)
+            moveTo(Offset(second.right - 1f, second.center.y), delayMillis = 500)
+            up()
+        }
+        copy(
+            "复制 JSON",
+            JSONArray()
+                .put(org.json.JSONObject().put("role", "user").put("content", "First"))
+                .put(org.json.JSONObject().put("role", "assistant").put("content", "Second"))
+                .toString(2),
+        )
+    }
+
+    @Test
+    fun mathFragmentsUseOneSelectableDocumentAndKeepMarkdownBoundaries() {
+        screen {
+            AgentTimeline(
+                listOf(
+                    ChatEntry("assistant", "**alpha** and \\(x + 1\\)"),
+                    ChatEntry("assistant", "omega"),
+                ),
+                showHeader = false,
+                completed = true,
+            )
+        }
+        ui.onAllNodesWithTag("math-message").assertCountEquals(1)
+        fun webviews(view: View): Sequence<WebView> = sequence {
+            if (view is WebView) yield(view)
+            if (view is ViewGroup)
+                for (i in 0 until view.childCount) yieldAll(webviews(view.getChildAt(i)))
+        }
+        val result = ArrayBlockingQueue<String>(1)
+        var markdown = "null"
+        ui.waitUntil(15000) {
+            ui.runOnUiThread {
+                val view =
+                    webviews(ui.activity.window.decorView).firstOrNull {
+                        it.url?.contains("document.dsha.invalid") == true
+                    }
+                if (view == null) result.offer("null")
+                else
+                    view.evaluateJavascript(
+                        """
+                        (() => {
+                            const parts = document.querySelectorAll('article section');
+                            if (parts.length !== 2 || !parts[0].querySelector('.katex')) return null;
+                            const range = document.createRange();
+                            range.setStartBefore(parts[0].firstChild);
+                            range.setEndAfter(parts[1].lastChild);
+                            const selection = window.getSelection();
+                            selection.removeAllRanges(); selection.addRange(range);
+                            return window.selectedMarkdown();
+                        })()
+                        """
+                            .trimIndent(),
+                    ) {
+                        result.offer(it ?: "null")
+                    }
+            }
+            markdown = result.poll(1, TimeUnit.SECONDS) ?: "null"
+            markdown != "null"
+        }
+        val decoded = org.json.JSONTokener(markdown).nextValue().toString()
+        assertTrue(decoded.startsWith("**alpha**"))
+        assertTrue(decoded.contains("x + 1"))
+        assertTrue(decoded.endsWith("omega"))
     }
 
     @Test
@@ -357,6 +484,10 @@ class ComposerMarkdownTest {
         // Chromium's gesture detector uses real uptime, unlike Compose's synthetic event clock.
         SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 250L)
         ui.onNodeWithTag("math-message").performTouchInput { up() }
+        TestSnapshots.capture(ui, "0901-selection-before-copy")
+        java.io
+            .File(checkNotNull(MainActivity.current).filesDir, "0901-selection-tree.txt")
+            .writeText(ui.onAllNodes(isRoot(), useUnmergedTree = true).printToString())
         copy("复制 Markdown", "**formula**")
     }
 
@@ -389,6 +520,16 @@ class ComposerMarkdownTest {
                 }
         try {
             ui.waitUntil(5000) {
+                val compose = ui.onAllNodesWithText(label)
+                if (compose.fetchSemanticsNodes().isNotEmpty()) {
+                    compose.onLast().performClick()
+                    return@waitUntil true
+                }
+                val more = ui.onAllNodesWithContentDescription("更多文字操作")
+                if (more.fetchSemanticsNodes().isNotEmpty()) {
+                    more.onLast().performClick()
+                    return@waitUntil false
+                }
                 val node = find(label) ?: return@waitUntil false
                 node.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
                     node.parent?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
@@ -405,6 +546,10 @@ class ComposerMarkdownTest {
                             ?.toString()
                 }
                 actual == expected
+            }
+            // The next selection must not click the previous toolbar while its exit animates.
+            ui.waitUntil(5000) {
+                ui.onAllNodesWithTag("text-selection-toolbar").fetchSemanticsNodes().isEmpty()
             }
         } finally {
             automation.serviceInfo = service.apply { flags = originalFlags }

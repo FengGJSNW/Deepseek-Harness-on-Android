@@ -44,7 +44,7 @@ internal fun ProseText(
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val codes = remember(text) { text.getStringAnnotations(ReadingStyle.codeTag, 0, text.length) }
     Text(
-        text,
+        selectionAnnotatedText(text),
         modifier.drawBehind {
             val result = layout ?: return@drawBehind
             for (code in codes) {

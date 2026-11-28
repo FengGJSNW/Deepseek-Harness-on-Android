@@ -160,8 +160,7 @@ internal object OfficialChatNavigation {
 
     fun requestWork() {
         if (pendingSwitch || loginOpen) cancelLogin()
-        AssistantState.appMode = "work"
-        AssistantState.persist()
+        AssistantState.switchMode("work")
     }
 
     fun cancelLogin() {
@@ -524,11 +523,9 @@ internal object OfficialChatNavigation {
                     }
                     var total = 0L
                     files.forEach { file ->
-                        val input =
-                            withContext(Dispatchers.IO) {
-                                browser.context.contentResolver.openInputStream(file.uri)
-                            } ?: error("附件已无法读取")
-                        input.use { stream ->
+                        withOfficialAttachmentStream(
+                            open = { browser.context.contentResolver.openInputStream(file.uri) },
+                        ) { stream ->
                             val buffer = ByteArray(192 * 1024)
                             var count = 0L
                             while (true) {

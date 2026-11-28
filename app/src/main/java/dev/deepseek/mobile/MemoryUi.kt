@@ -4,7 +4,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -48,7 +47,8 @@ internal fun MemoryEditor(scopeName: String, projectId: String = "", close: () -
             lineHeight = 18.sp,
             color = WhaleMuted,
         )
-        OutlinedTextField(
+        DshaInputField(
+            "记忆内容",
             text,
             { text = it },
             modifier =
@@ -57,11 +57,8 @@ internal fun MemoryEditor(scopeName: String, projectId: String = "", close: () -
                     .heightIn(min = 150.dp, max = 300.dp)
                     .testTag("memory-editor-input"),
             enabled = snapshot != null && !busy,
-            shape = ContinuousShape(14.dp),
-            placeholder = { Text("记下偏好、项目背景与需要长期保留的事实。") },
-            textStyle =
-                MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 20.sp),
-            visualTransformation = UprightSymbols.transformation,
+            lines = 5,
+            placeholder = "记下偏好、项目背景与需要长期保留的事实。",
         )
         Text(
             "${text.toByteArray().size} / 32768 字节",
@@ -72,17 +69,17 @@ internal fun MemoryEditor(scopeName: String, projectId: String = "", close: () -
         if (snapshot == null && message.isBlank())
             Text("正在读取记忆…", fontSize = 12.sp, color = WhaleMuted)
         if (message.isNotBlank()) Text(message, fontSize = 12.sp, color = WhaleMuted)
-        Row(
+        DshaActionRow(
             Modifier.fillMaxWidth().padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
         ) {
-            DshaTextButton(
+            DshaTonalButton(
                 onClick = { MainActivity.current?.importTerminalConfig { text = it } },
                 enabled = !busy,
             ) {
-                Text("导入")
+                DshaButtonLabel("导入")
             }
-            DshaTextButton(
+            DshaTonalButton(
                 onClick = {
                     MainActivity.current?.exportTerminalConfig(
                         snapshot?.filename ?: "memory.md",
@@ -90,9 +87,8 @@ internal fun MemoryEditor(scopeName: String, projectId: String = "", close: () -
                     )
                 },
             ) {
-                Text("导出")
+                DshaButtonLabel("导出")
             }
-            Spacer(Modifier.weight(1f))
             DshaButton(
                 onClick = {
                     val before = snapshot ?: return@DshaButton
@@ -115,7 +111,7 @@ internal fun MemoryEditor(scopeName: String, projectId: String = "", close: () -
                     snapshot != null && !busy && text.toByteArray().size <= MemoryStore.MAX_BYTES,
                 shape = ContinuousShape(12.dp),
             ) {
-                Text(if (busy) "保存中" else "保存")
+                DshaButtonLabel(if (busy) "保存中" else "保存")
             }
         }
     }

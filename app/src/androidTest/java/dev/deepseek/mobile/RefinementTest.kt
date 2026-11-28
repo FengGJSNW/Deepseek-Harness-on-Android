@@ -123,10 +123,12 @@ class RefinementTest {
     @Test
     fun toolbarCardsFollowTheirButtonsAndModelHasFiveStops() {
         prepare()
+        ui.revealComposerTool("toolbar-Paperclip")
         ui.onNodeWithContentDescription("添加附件").performClick()
         assertAbove("toolbar-Paperclip")
         capture("attachments").recycle()
         back()
+        ui.revealComposerTool("toolbar-Access")
         ui.onNodeWithContentDescription("操作权限：受限访问").performClick()
         assertAbove("toolbar-Access")
         capture("access").recycle()
@@ -220,6 +222,7 @@ class RefinementTest {
                 android.view.WindowInsets.Type.ime(),
             ) == true
         }
+        ui.revealComposerTool("toolbar-Access")
         ui.onNodeWithContentDescription("操作权限：受限访问").performClick()
         assertAbove("toolbar-Access")
         capture("keyboard-popover").recycle()

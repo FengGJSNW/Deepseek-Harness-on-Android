@@ -24,7 +24,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 internal sealed interface WorkspaceTab {
     data object Home : WorkspaceTab
@@ -220,8 +219,9 @@ internal fun ConversationWorkspace(progress: State<Float>) {
         }
     val tab = state.selected
     val pageColor =
-        if (tab == WorkspaceTab.Workflow || tab == WorkspaceTab.Home) DshaSurface.page
-        else Color.White
+        if (tab == WorkspaceTab.SandboxAccess || tab is WorkspaceTab.SandboxDisks) settingsPageColor
+        else if (tab == WorkspaceTab.Workflow || tab == WorkspaceTab.Home) DshaSurface.page
+        else MaterialTheme.colorScheme.background
     val tabsVisible = state.tabsVisible
     val stripHeight by
         animateDpAsState(
@@ -271,48 +271,65 @@ internal fun ConversationWorkspace(progress: State<Float>) {
             .imePadding(),
         height = titleInset + stripHeight,
         color = pageColor.copy(alpha = .46f),
+        footerHeight =
+            when (tab) {
+                WorkspaceTab.Terminal,
+                WorkspaceTab.Browser,
+                is WorkspaceTab.Web,
+                is WorkspaceTab.Document,
+                is WorkspaceTab.OfficialBrowser -> 0.dp
+                else -> 12.dp
+            },
         header = {
             Column {
                 Spacer(Modifier.height(titleInset))
                 if (stripHeight > 0.dp) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .height(stripHeight)
-                            .clipToBounds()
-                            .inactiveIf(!tabsVisible)
-                            .graphicsLayer { alpha = (stripHeight / 48.dp).coerceIn(0f, 1f) }
-                            .wrapContentHeight(Alignment.Bottom, unbounded = true)
-                            .height(48.dp)
-                            .padding(start = 10.dp, end = 4.dp)
-                            .testTag("workspace-tabs"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (tabs.isEmpty()) {
-                            Text(
-                                "暂无打开的标签页",
-                                Modifier.weight(1f).padding(start = 10.dp),
-                                style = PrismTypography.footnote,
-                                color = WhaleMuted,
-                            )
-                        } else
-                            LazyRow(
-                                state = tabList,
-                                modifier = Modifier.weight(1f).testTag("workspace-tab-list"),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                items(tabs, key = { it.tab.saveKey() }) { label ->
-                                    WorkspaceTabChip(
-                                        label,
-                                        tab == label.tab,
-                                        onClose = {
-                                            saved.removeState(label.tab.saveKey())
-                                            state.close(label.tab)
-                                        },
-                                    )
+                    Box(Modifier.padding(horizontal = 8.dp).fillMaxWidth().height(stripHeight)) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .height(stripHeight)
+                                .clipToBounds()
+                                .inactiveIf(!tabsVisible)
+                                .graphicsLayer { alpha = (stripHeight / 48.dp).coerceIn(0f, 1f) }
+                                .wrapContentHeight(Alignment.Bottom, unbounded = true)
+                                .height(48.dp)
+                                .padding(horizontal = 8.dp)
+                                .testTag("workspace-tabs"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (tabs.isEmpty()) {
+                                Text(
+                                    "暂无打开的标签页",
+                                    Modifier.weight(1f).padding(start = 10.dp),
+                                    style = PrismTypography.footnote,
+                                    color = WhaleMuted,
+                                )
+                            } else
+                                LazyRow(
+                                    state = tabList,
+                                    modifier = Modifier.weight(1f).testTag("workspace-tab-list"),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    items(tabs, key = { it.tab.saveKey() }) { label ->
+                                        WorkspaceTabChip(
+                                            label,
+                                            tab == label.tab,
+                                            onClose = {
+                                                saved.removeState(label.tab.saveKey())
+                                                state.close(label.tab)
+                                            },
+                                        )
+                                    }
                                 }
+                            DshaIconButton(
+                                label = "工作区工具",
+                                onClick = { state.open(WorkspaceTab.Home) },
+                                size = 44.dp,
+                            ) {
+                                Icon(AppIcons.Add, null, Modifier.size(22.dp), tint = WhaleMuted)
                             }
-                        SmallIcon(AppIcons.Add, "工作区工具") { state.open(WorkspaceTab.Home) }
+                        }
                     }
                 }
             }
@@ -389,9 +406,12 @@ private fun WorkspaceTab.saveKey(): String =
 @Composable
 private fun WorkspaceTabChip(label: WorkspaceLabel, selected: Boolean, onClose: () -> Unit) {
     Row(
-        Modifier.height(40.dp)
-            .clip(ContinuousShape(22.dp))
-            .background(if (selected) WhaleTint else DshaSurface.inset),
+        Modifier.height(44.dp)
+            .clip(ContinuousShape(14.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .09f)
+                else Color.Transparent,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -407,14 +427,15 @@ private fun WorkspaceTabChip(label: WorkspaceLabel, selected: Boolean, onClose: 
             Icon(label.icon, null, Modifier.size(15.dp), tint = label.color)
             Text(
                 label.title,
-                Modifier.widthIn(max = 126.dp),
+                Modifier.widthIn(max = 144.dp),
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                fontSize = 13.sp,
+                style = PrismTypography.footnote,
             )
         }
-        IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
-            Icon(AppIcons.Close, "关闭标签 ${label.title}", Modifier.size(13.dp), tint = WhaleMuted)
+        DshaIconButton(label = "关闭标签 ${label.title}", onClick = onClose, size = 44.dp) {
+            Icon(AppIcons.Close, null, Modifier.size(15.dp), tint = WhaleMuted)
         }
     }
 }

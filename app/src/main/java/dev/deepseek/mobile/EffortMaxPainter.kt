@@ -18,7 +18,14 @@ internal interface EffortMaxPainter {
 }
 
 internal fun createEffortMaxPainter(source: String): EffortMaxPainter =
-    if (Build.VERSION.SDK_INT >= 33) ShaderEffortPainter(source) else BitmapEffortPainter()
+    if (Build.VERSION.SDK_INT >= 33) {
+        try {
+            ShaderEffortPainter(source)
+        } catch (_: IllegalArgumentException) {
+            // Some vendor shader compilers reject valid AGSL. Keep the control usable.
+            BitmapEffortPainter()
+        }
+    } else BitmapEffortPainter()
 
 @RequiresApi(33)
 private class ShaderEffortPainter(source: String) : EffortMaxPainter {

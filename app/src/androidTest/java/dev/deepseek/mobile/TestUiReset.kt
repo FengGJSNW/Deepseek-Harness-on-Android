@@ -1,6 +1,8 @@
 package dev.deepseek.mobile
 
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.performClick
 
 /**
  * These modal selections intentionally survive Activity recreation; independent tests reset them.
@@ -37,4 +39,11 @@ internal fun androidx.compose.ui.test.junit4.ComposeContentTestRule.awaitStableC
             false
         } else now - stableSince >= 140
     }
+}
+
+
+internal fun androidx.compose.ui.test.junit4.ComposeContentTestRule.revealComposerTool(tag: String) {
+    if (onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        onNodeWithTag("toolbox").performClick()
+    onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
 }

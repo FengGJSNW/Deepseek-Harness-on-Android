@@ -14,8 +14,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.deepseek.mobile.harness.HarnessCoordinator
 import dev.deepseek.mobile.runtime.*
-import java.text.DateFormat
-import java.util.Date
 
 @Composable
 internal fun SandboxComposerBadge(conversation: Conversation) {
@@ -38,7 +36,7 @@ internal fun SandboxComposerBadge(conversation: Conversation) {
             record != null -> record.name + " · " + sandboxPhase(states[record.scope.key]?.phase)
             else -> "未选择或不可用"
         }
-    SandboxPicker(conversation, choosing, { choosing = false }) {
+    SandboxPicker(conversation, choosing, { choosing = false }, { choosing = true }) {
         Text(
             "Sandbox · $label",
             Modifier.clickable { choosing = !choosing }
@@ -51,12 +49,17 @@ internal fun SandboxComposerBadge(conversation: Conversation) {
 }
 
 @Composable
-internal fun SandboxSwitch(conversation: Conversation) {
+internal fun SandboxSwitch(conversation: Conversation, compact: Boolean = false) {
     var picking by remember(conversation.id) { mutableStateOf(false) }
-    SandboxPicker(conversation, picking, { picking = false }) {
+    SandboxPicker(conversation, picking, { picking = false }, { picking = true }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Only Sandbox", fontSize = 12.sp, color = WhaleMuted)
-            Spacer(Modifier.width(8.dp))
+            Text(
+                if (compact) "Sandbox" else "Only Sandbox",
+                fontSize = if (compact) 11.sp else 12.sp,
+                color = WhaleMuted,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(if (compact) 5.dp else 8.dp))
             DshaSwitch(
                 checked = conversation.sandboxEnabled,
                 onCheckedChange = { enabled ->
@@ -77,7 +80,7 @@ internal fun SandboxSwitch(conversation: Conversation) {
 }
 
 @Composable
-internal fun SandboxSelection(conversation: Conversation) {
+internal fun SandboxSelection(conversation: Conversation, compact: Boolean = false) {
     if (!conversation.sandboxEnabled) return
     val context = LocalContext.current
     val manager = remember(context) { SandboxManager.get(context) }
@@ -88,8 +91,18 @@ internal fun SandboxSelection(conversation: Conversation) {
     val detail =
         if (record != null) record.name + " · " + sandboxPhase(states[record.scope.key]?.phase)
         else "请选择一个可访问的实例"
-    SandboxPicker(conversation, picking, { picking = false }, rowTitle = "首选 Sandbox") {
-        SettingsLink(AppIcons.TerminalBox, "首选 Sandbox", detail) { picking = !picking }
+    SandboxPicker(
+        conversation,
+        picking,
+        { picking = false },
+        { picking = true },
+        rowTitle = "首选 Sandbox",
+    ) {
+        if (compact)
+            GlassMenuRow(AppIcons.TerminalBox, "首选 Sandbox", detail, compact = true) {
+                picking = !picking
+            }
+        else SettingsLink(AppIcons.TerminalBox, "首选 Sandbox", detail) { picking = !picking }
     }
 }
 
@@ -98,6 +111,7 @@ internal fun SandboxPicker(
     conversation: Conversation,
     expanded: Boolean,
     close: () -> Unit,
+    openPicker: () -> Unit,
     rowTitle: String? = null,
     anchor: @Composable () -> Unit,
 ) {
@@ -121,6 +135,7 @@ internal fun SandboxPicker(
         placement = if (rowTitle != null) MenuPlacement.SelectedRow else MenuPlacement.Above,
         menuTitle = rowTitle,
         toggleAnchor = true,
+        openSubmenu = openPicker,
         anchor = anchor,
     ) {
         if (conversation.sandboxEnabled)
@@ -156,7 +171,7 @@ internal fun SandboxPicker(
 }
 
 @Composable
-private fun SandboxCreateSheet(
+internal fun SandboxCreateSheet(
     conversation: Conversation,
     close: () -> Unit,
     created: (SandboxRecord) -> Unit,
@@ -165,6 +180,7 @@ private fun SandboxCreateSheet(
     val manager = remember(context) { SandboxManager.get(context) }
     val images = remember(context) { RuntimeImages.get(context) }
     val availableImages by images.availableImages.collectAsState()
+    val availableBaseTools by images.availableBaseTools.collectAsState()
     var profile by remember { mutableStateOf(SandboxProfile.DEFAULT) }
     var owner by remember { mutableStateOf(SandboxOwner.SESSION) }
     var custom by remember { mutableStateOf(SandboxPreset(profile = SandboxProfile.CUSTOM)) }
@@ -174,29 +190,47 @@ private fun SandboxCreateSheet(
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     WhaleSheet("创建 Sandbox", close = close) {
-        SandboxProfile.entries.forEach { option ->
-            OptionRow(AppIcons.TerminalBox, option.title, option.detail, profile == option) {
-                profile = option
-            }
-        }
-        OutlinedTextField(
+        DshaInputField(
+            "Sandbox 名称",
             name,
             { name = it.take(60) },
-            singleLine = true,
-            label = { Text("名称") },
-            placeholder = {
-                Text(profile.title)
-            },
-            modifier = Modifier.fillMaxWidth().testTag("sandbox-name"),
-            shape = ContinuousShape(14.dp),
-            visualTransformation = UprightSymbols.transformation,
+            Modifier.fillMaxWidth().testTag("sandbox-name"),
+            placeholder = profile.title,
         )
-        Spacer(Modifier.height(10.dp))
+        SettingsGroup {
+            Info("基础镜像", "${SandboxProfile.LITE.title} · Alpine ${preset.release.version}")
+            SettingsChoice(AppIcons.TerminalBox, "初始化方式", profile.title) { dismiss ->
+                SandboxProfile.entries.forEach { option ->
+                    GlassMenuRow(
+                        AppIcons.TerminalBox,
+                        option.title,
+                        option.detail,
+                        profile == option,
+                    ) {
+                        profile = option
+                        dismiss()
+                    }
+                }
+            }
+            SettingsChoice(AppIcons.FolderOpen, "归属", owner.title) { dismiss ->
+                SandboxOwner.entries
+                    .filter { it != SandboxOwner.PROJECT || conversation.projectId.isNotBlank() }
+                    .forEach { item ->
+                        GlassMenuRow(AppIcons.FolderOpen, item.title, "", owner == item) {
+                            owner = item
+                            dismiss()
+                        }
+                    }
+            }
+        }
         if (profile == SandboxProfile.CUSTOM)
             SettingsLink(AppIcons.Settings, "自定义选项", "发行版、工具来源与语言版本") {
                 advanced = true
             }
-        val localBase = preset.release == AlpineRelease.V324 && "alpine" in availableImages
+        val localBase =
+            preset.release == AlpineRelease.V324 &&
+                "alpine" in availableImages &&
+                availableBaseTools
         val localTools =
             preset.packages.isEmpty() ||
                 preset.offlineTools && !preset.nodeCurrent && "tools" in availableImages
@@ -205,19 +239,7 @@ private fun SandboxCreateSheet(
             color = WhaleMuted,
             style = PrismTypography.footnote,
         )
-        SectionLabel("归属")
-        SandboxOwner.entries
-            .filter { it != SandboxOwner.PROJECT || conversation.projectId.isNotBlank() }
-            .forEach { item ->
-                OptionRow(
-                    AppIcons.FolderOpen,
-                    item.title,
-                    "创建后在会话右侧工作区授权访问",
-                    owner == item,
-                ) {
-                    owner = item
-                }
-            }
+        Text("创建后可在会话工作区授予访问权限。", color = WhaleMuted, style = PrismTypography.caption)
         if (error.isNotBlank())
             Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
         DshaButton(
@@ -238,148 +260,13 @@ private fun SandboxCreateSheet(
             enabled = name.isNotBlank(),
             modifier = Modifier.fillMaxWidth().testTag("sandbox-create"),
         ) {
-            Text("创建并初始化")
+            DshaButtonLabel("创建并初始化")
         }
     }
     if (advanced)
         WhaleSheet("自定义选项", close = { advanced = false }) {
             SandboxPresetEditor(custom) { custom = it }
         }
-}
-
-@Composable
-internal fun SandboxSettings(conversation: Conversation, openTerminal: (String) -> Unit) {
-    val context = LocalContext.current
-    val manager = remember(context) { SandboxManager.get(context) }
-    val runtime = HarnessCoordinator.get(context).runtimes
-    val records by manager.records.collectAsState()
-    val states by runtime.states.collectAsState()
-    val operations by manager.operations.collectAsState()
-    val errors by manager.errors.collectAsState()
-    var creating by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf("") }
-    var deleting by remember { mutableStateOf<SandboxRecord?>(null) }
-    val record = records.firstOrNull { it.id == selected }
-    if (record == null) {
-        SandboxImageImport()
-        SettingsLink(AppIcons.Add, "创建 Sandbox", "选择基础镜像并初始化") { creating = true }
-        for (item in records) {
-            val status = operations[item.id] ?: sandboxPhase(states[item.scope.key]?.phase)
-            SettingsLink(
-                AppIcons.TerminalBox,
-                item.name,
-                item.preset.profile.title + " · " + status,
-            ) {
-                selected = item.id
-            }
-        }
-        if (records.isEmpty()) Text("还没有 Sandbox", color = WhaleMuted, fontSize = 13.sp)
-        SandboxDiskManager()
-    } else {
-        val info = states[record.scope.key]
-        val operation = operations[record.id]
-        val detail = info?.detail.orEmpty()
-        SettingsLink(AppIcons.ArrowBack, "全部 Sandbox") { selected = "" }
-        SettingsStatusCard(
-            AppIcons.TerminalBox,
-            record.name,
-            record.preset.profile.title + " · " + (operation ?: sandboxPhase(info?.phase)),
-        )
-        if (operation != null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (detail.isNotBlank()) Text(detail, fontSize = 12.sp, color = WhaleMuted)
-        errors[record.id]?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!record.deleting) {
-                DshaTextButton(
-                    enabled = operation == null,
-                    onClick = { manager.start(record.id) },
-                ) {
-                    Text(
-                        if (info?.phase == "broken" || info?.phase == "interrupted") "重试" else "启动",
-                    )
-                }
-                DshaTextButton(
-                    enabled =
-                        operation == null &&
-                            info?.phase in setOf("ready", "running", "saving", "suspended"),
-                    onClick = { manager.stop(record.id) },
-                ) {
-                    Text("停止")
-                }
-                DshaTextButton(
-                    enabled = operation == null,
-                    onClick = { manager.restart(record.id) },
-                ) {
-                    Text("重启")
-                }
-            }
-            DshaTextButton(enabled = operation == null, onClick = { deleting = record }) {
-                Text(if (record.deleting) "继续删除" else "删除")
-            }
-        }
-        SettingsLink(AppIcons.Terminal, "进入终端", "此 Sandbox 内的 root Shell") {
-            openTerminal(record.id)
-        }
-        var advanced by remember(record.id) { mutableStateOf(false) }
-        SettingsLink(AppIcons.Checklist, "高级属性", "归属、网络与环境信息") { advanced = !advanced }
-        DisclosureBody(advanced) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val storage by
-                    produceState(0L, record.id, info?.savedAt) {
-                        value = runtime.storage(record.scope).optLong("runtimeBytes")
-                    }
-                val date = DateFormat.getDateTimeInstance()
-                Text(
-                    "归属 " + record.owner.title + " · 创建 " + date.format(Date(record.createdAt)),
-                    fontSize = 12.sp,
-                )
-                if ((info?.savedAt ?: 0) > 0)
-                    Text(
-                        "最近检查点 " + date.format(Date(requireNotNull(info).savedAt)),
-                        fontSize = 12.sp,
-                    )
-                Text(
-                    "实例存储 %.1f MB · 同时保留一台运行中的虚拟机".format(storage / 1048576.0),
-                    fontSize = 12.sp,
-                    color = WhaleMuted,
-                )
-                if (record.diagnostics.isNotBlank()) {
-                    SectionLabel("诊断和启动日志")
-                    androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(record.diagnostics, fontFamily = DshaFonts.mono, fontSize = 11.sp)
-                    }
-                }
-                if (!record.deleting) {
-                    ToggleSetting("互联网访问", "允许公网 IPv4。局域网、手机服务和设备不开放。", record.internet) {
-                        manager.change(record.id) { r -> r.copy(internet = it) }
-                    }
-                }
-            }
-        }
-    }
-    if (creating)
-        SandboxCreateSheet(conversation, { creating = false }) {
-            creating = false
-            selected = it.id
-        }
-    deleting?.let { target ->
-        WhaleSheet(
-            "删除 Sandbox？",
-            "将清除 " + target.name + " 的系统文件、软件和配置。独立数据磁盘会保留。",
-            { deleting = null },
-        ) {
-            DshaButton(
-                onClick = {
-                    manager.delete(target.id)
-                    deleting = null
-                },
-            ) {
-                Text("确认删除")
-            }
-        }
-    }
 }
 
 internal fun sandboxPhase(phase: String?): String =

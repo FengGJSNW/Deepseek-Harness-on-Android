@@ -40,7 +40,6 @@ class TerminalUiTest {
             c.messages.add(ChatEntry("terminal", run.id))
             c.messages.add(ChatEntry("assistant", "已保存到 `notes/today.txt`，你可以随时接着补充。"))
         }
-        ui.onNodeWithTag("work-details-toggle").performClick()
         ui.onNodeWithTag("tool-group-toggle").performClick()
         ui.onNodeWithText("mkdir -p notes; echo '今天也要好好生活。' > notes/today.txt; cat notes/today.txt")
             .performClick()

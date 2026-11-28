@@ -11,8 +11,8 @@ internal enum class BrowserProvider(
     val official: Boolean,
 ) {
     BLOCKED("blocked", "阻止联网", false, false),
-    LOCAL("local", "仅 Chrome", true, false),
-    OFFICIAL("official", "仅官方接口", false, true),
+    LOCAL("local", "仅内置 Chrome", true, false),
+    OFFICIAL("official", "仅网络搜索提供商", false, true),
     BOTH("both", "同时提供", true, true);
 
     fun allows(tool: OfficialWebTool?) = if (tool == null) chrome else official
@@ -74,7 +74,7 @@ internal enum class OfficialWebTool(val method: String, endpoint: String) {
                 JSONObject()
                     .put("query", request.getString("query"))
                     .put("results", visible)
-                    .put("message", "官方搜索返回 ${visible.length()} 条结果")
+                    .put("message", "搜索返回 ${visible.length()} 条结果")
             }
             FETCH -> {
                 val content = body.getString("content")

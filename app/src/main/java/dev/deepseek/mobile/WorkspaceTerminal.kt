@@ -42,11 +42,12 @@ internal fun WorkspaceTerminal(conversation: Conversation) {
         if (runs.isNotEmpty()) list.scrollToItem(runs.lastIndex)
     }
     val active = job != null
-    Column(Modifier.fillMaxSize().background(Color(0xFFFAFAF9)).testTag("workspace-terminal")) {
+    val pageColor = MaterialTheme.colorScheme.surfaceContainerLow
+    Column(Modifier.fillMaxSize().background(pageColor).testTag("workspace-terminal")) {
         FadingHeaderLayout(
             Modifier.weight(1f),
             height = 64.dp,
-            color = Color(0xFFFAFAF9),
+            color = pageColor,
             header = {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -61,7 +62,10 @@ internal fun WorkspaceTerminal(conversation: Conversation) {
                             color = WhaleMuted,
                         )
                     }
-                    if (active) DshaTextButton(onClick = { job?.cancel() }) { Text("停止") }
+                    if (active)
+                        DshaButton(onClick = { job?.cancel() }, style = DshaButtonStyle.Danger) {
+                            DshaButtonLabel("停止")
+                        }
                 }
             },
         ) { topInset ->
@@ -138,131 +142,141 @@ internal fun WorkspaceTerminal(conversation: Conversation) {
             }
         }
         HorizontalDivider(color = WhaleLine)
-        OutlinedTextField(
-            directory,
-            { directory = it.take(1024) },
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            enabled = enabled && !active,
-            singleLine = true,
-            label = { Text("工作目录（可选）") },
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedTextField(
-                command,
-                { command = it.take(16_384) },
-                Modifier.weight(1f),
+            DshaInputField(
+                "工作目录（可选）",
+                directory,
+                { directory = it.take(1024) },
                 enabled = enabled && !active,
-                maxLines = 3,
-                label = { Text("命令") },
-                textStyle = LocalTextStyle.current.copy(fontFamily = DshaFonts.mono),
+                code = true,
             )
-            DshaTextButton(
-                enabled = enabled && !active && command.isNotBlank() && manager != null,
-                onClick = {
-                    val terminal = manager ?: return@DshaTextButton
-                    val input = command
-                    val cwd = directory
-                    focus.clearFocus()
-                    error = ""
-                    command = ""
-                    job =
-                        scope
-                            .launch(start = CoroutineStart.LAZY) {
-                                try {
-                                    val snapshot =
-                                        withContext(Dispatchers.IO) {
-                                            terminal.config.load(level.key)
-                                        }
-                                    val request =
-                                        PhoneTask(
-                                            sessionId = conversation.id,
-                                            projectId = conversation.projectId,
-                                            text = "用户终端",
-                                            images = emptyList(),
-                                            model = conversation.model,
-                                            effort = "low",
-                                            access = conversation.access,
-                                            phoneTools = false,
-                                            fileTools = conversation.fileTools,
-                                            workspace = conversation.workspace,
-                                            terminalEnabled = conversation.terminalEnabled,
-                                            terminalConfig = snapshot.json().toString(),
-                                        )
-                                    val result =
-                                        terminal.executeManually(
-                                            request,
-                                            input,
-                                            cwd,
-                                            onRun = {
-                                                if (runs.size >= 32) runs.removeAt(0)
-                                                runs.add(it)
-                                            },
-                                        ) { reason ->
-                                            val decision = CompletableDeferred<Boolean>()
-                                            approval = reason to decision
-                                            try {
-                                                decision.await()
-                                            } finally {
-                                                approval = null
-                                            }
-                                        }
-                                    val treeId = result.optString("worktreeId")
-                                    if (treeId.isNotBlank())
-                                        withContext(NonCancellable + Dispatchers.IO) {
-                                            val harness = terminal.harness
-                                            val tree =
-                                                harness.workspaces.load(
-                                                    harness.runtimes.scope(request),
-                                                    treeId,
-                                                )
-                                            val result =
-                                                harness.runtimes.resolveWorktree(
-                                                    tree,
-                                                    true,
-                                                    PermissionContext(
-                                                        sessionId = request.sessionId,
-                                                        projectId = request.projectId,
-                                                        actor = "user",
-                                                    ),
-                                                ) {
-                                                    true
-                                                }
-                                            if (!result.getBoolean("merged"))
-                                                withContext(Dispatchers.Main) {
-                                                    error = "终端工作区的改动已保留，请在运行环境中查看"
-                                                }
-                                        }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    error = e.message ?: "命令未执行"
-                                } finally {
-                                    job = null
-                                }
-                            }
-                            .also { it.start() }
-                },
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("运行")
+                Box(Modifier.weight(1f)) {
+                    DshaInputField(
+                        "命令",
+                        command,
+                        { command = it.take(16_384) },
+                        enabled = enabled && !active,
+                        lines = 2,
+                        maxLines = 3,
+                        code = true,
+                    )
+                }
+                DshaButton(
+                    enabled = enabled && !active && command.isNotBlank() && manager != null,
+                    onClick = {
+                        val terminal = manager ?: return@DshaButton
+                        val input = command
+                        val cwd = directory
+                        focus.clearFocus()
+                        error = ""
+                        command = ""
+                        job =
+                            scope
+                                .launch(start = CoroutineStart.LAZY) {
+                                    try {
+                                        val snapshot =
+                                            withContext(Dispatchers.IO) {
+                                                terminal.config.load(level.key)
+                                            }
+                                        val request =
+                                            PhoneTask(
+                                                sessionId = conversation.id,
+                                                projectId = conversation.projectId,
+                                                text = "用户终端",
+                                                images = emptyList(),
+                                                model = conversation.model,
+                                                effort = "low",
+                                                access = conversation.access,
+                                                phoneTools = false,
+                                                fileTools = conversation.fileTools,
+                                                workspace = conversation.workspace,
+                                                terminalEnabled = conversation.terminalEnabled,
+                                                terminalConfig = snapshot.json().toString(),
+                                            )
+                                        val result =
+                                            terminal.executeManually(
+                                                request,
+                                                input,
+                                                cwd,
+                                                onRun = {
+                                                    if (runs.size >= 32) runs.removeAt(0)
+                                                    runs.add(it)
+                                                },
+                                            ) { reason ->
+                                                val decision = CompletableDeferred<Boolean>()
+                                                approval = reason to decision
+                                                try {
+                                                    decision.await()
+                                                } finally {
+                                                    approval = null
+                                                }
+                                            }
+                                        val treeId = result.optString("worktreeId")
+                                        if (treeId.isNotBlank())
+                                            withContext(NonCancellable + Dispatchers.IO) {
+                                                val harness = terminal.harness
+                                                val tree =
+                                                    harness.workspaces.load(
+                                                        harness.runtimes.scope(request),
+                                                        treeId,
+                                                    )
+                                                val result =
+                                                    harness.runtimes.resolveWorktree(
+                                                        tree,
+                                                        true,
+                                                        PermissionContext(
+                                                            sessionId = request.sessionId,
+                                                            projectId = request.projectId,
+                                                            actor = "user",
+                                                        ),
+                                                    ) {
+                                                        true
+                                                    }
+                                                if (!result.getBoolean("merged"))
+                                                    withContext(Dispatchers.Main) {
+                                                        error = "终端工作区的改动已保留，请在运行环境中查看"
+                                                    }
+                                            }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "命令未执行"
+                                    } finally {
+                                        job = null
+                                    }
+                                }
+                                .also { it.start() }
+                    },
+                ) {
+                    DshaButtonLabel("运行")
+                }
             }
         }
     }
     approval
         ?.takeIf { WorkspaceState.visible && WorkspaceState.selected == WorkspaceTab.Terminal }
         ?.let { (reason, decision) ->
-            AlertDialog(
-                onDismissRequest = { decision.complete(false) },
-                title = { Text("允许这条终端命令？") },
-                text = { Text(reason.ifBlank { "当前终端规则要求人工确认。" }) },
-                confirmButton = {
-                    DshaTextButton(onClick = { decision.complete(true) }) { Text("执行一次") }
-                },
-                dismissButton = {
-                    DshaTextButton(onClick = { decision.complete(false) }) { Text("取消") }
-                },
-            )
+            WhaleSheet(
+                "允许这条终端命令？",
+                reason.ifBlank { "当前终端规则要求人工确认。" },
+                close = { decision.complete(false) },
+            ) {
+                DshaActionRow {
+                    DshaTonalButton(onClick = { decision.complete(false) }) {
+                        DshaButtonLabel("取消")
+                    }
+                    DshaButton(onClick = { decision.complete(true) }) {
+                        DshaButtonLabel("执行一次")
+                    }
+                }
+            }
         }
 }

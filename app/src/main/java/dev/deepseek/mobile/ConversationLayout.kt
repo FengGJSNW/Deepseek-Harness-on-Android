@@ -8,12 +8,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -22,69 +23,77 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 
+/** The actual input-card edge, excluding overlays such as the prediction pill and tool shelf. */
+internal val ComposerTop = HorizontalAlignmentLine(::minOf)
+
 /** One measure per child during IME animation. Messages extend beneath floating chrome. */
 @Composable
 internal fun ConversationLayout(
     modifier: Modifier = Modifier,
     backdrop: ChatBackdrop? = null,
+    companionInset: androidx.compose.ui.unit.Dp = 0.dp,
     composer: @Composable () -> Unit,
     companion: @Composable () -> Unit,
     header: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val owner = LocalView.current
-    val companionLayer = rememberGraphicsLayer()
-    val companionBackdrop = remember(companionLayer, owner) { ChatBackdrop(companionLayer, owner) }
-    val menuOverlays =
-        remember(backdrop, companionBackdrop) {
-            if (backdrop == null) emptyList() else listOf(companionBackdrop)
-        }
-    Layout(
-        modifier =
-            modifier.onPlaced {
-                backdrop?.viewport = it
-                companionBackdrop.viewport = it
-            },
-        content = {
-            Box(Modifier.fillMaxSize()) { content() }
-            Box(Modifier.fillMaxWidth()) {
-                CompositionLocalProvider(
-                    LocalGlassBackdrop provides backdrop,
-                    LocalMenuGlassOverlays provides menuOverlays,
-                ) {
-                    composer()
-                }
-            }
-            Box(
-                Modifier.fillMaxSize()
-                    .then(
-                        if (backdrop == null) Modifier
-                        else Modifier.chatBackdrop(companionBackdrop),
+    val platform = remember { mutableStateOf(Rect.Zero) }
+    val predictionPlatform = remember { mutableStateOf(Rect.Zero) }
+    val actionPlatforms = remember { mutableStateOf(emptyList<Rect>()) }
+    CompositionLocalProvider(
+        LocalWhaleStep provides platform,
+        LocalWhalePredictionStep provides predictionPlatform,
+        LocalWhaleActionSteps provides actionPlatforms,
+    ) {
+        Layout(
+            modifier =
+                modifier.onPlaced {
+                    backdrop?.viewport = it
+                },
+            content = {
+                Box(Modifier.fillMaxSize()) { content() }
+                Box(Modifier.fillMaxWidth()) {
+                    FooterFade(
+                        Modifier.matchParentSize(),
+                        androidx.compose.material3.MaterialTheme.colorScheme.background.copy(
+                            alpha = .56f,
+                        ),
                     )
-                    .padding(horizontal = UiTuning.ComposerHorizontalMargin),
-            ) {
-                companion()
+                    CompositionLocalProvider(
+                        LocalGlassBackdrop provides backdrop,
+                    ) {
+                        composer()
+                    }
+                }
+                Box(
+                    Modifier.fillMaxSize().padding(horizontal = UiTuning.ComposerHorizontalMargin),
+                ) {
+                    companion()
+                }
+                Box(Modifier.fillMaxWidth()) { header() }
+            },
+        ) { children, constraints ->
+            val width = constraints.maxWidth
+            val height = constraints.maxHeight
+            val composer = children[1].measure(constraints.copy(minHeight = 0))
+            val contentHeight = (height - composer.height).coerceAtLeast(0)
+            val content = children[0].measure(Constraints.fixed(width, height))
+            val inputTop =
+                composer[ComposerTop].let {
+                    if (it != AlignmentLine.Unspecified) it
+                    else companionInset.roundToPx() + UiTuning.ComposerVerticalMargin.roundToPx()
+                }
+            val companionHeight =
+                (contentHeight + inputTop + UiTuning.PetLipOverlap.roundToPx()).coerceIn(0, height)
+            val companion = children[2].measure(Constraints.fixed(width, companionHeight))
+            val header = children[3].measure(constraints.copy(minHeight = 0))
+            layout(width, height) {
+                content.placeRelative(0, 0)
+                composer.placeRelative(0, contentHeight)
+                // Draw the pet above both the composer and its floating action shadows.
+                companion.placeRelative(0, 0, zIndex = 1f)
+                header.placeRelative(0, 0)
             }
-            Box(Modifier.fillMaxWidth()) { header() }
-        },
-    ) { children, constraints ->
-        val width = constraints.maxWidth
-        val height = constraints.maxHeight
-        val composer = children[1].measure(constraints.copy(minHeight = 0))
-        val contentHeight = (height - composer.height).coerceAtLeast(0)
-        val content = children[0].measure(Constraints.fixed(width, height))
-        val companionHeight =
-            (contentHeight +
-                    UiTuning.ComposerVerticalMargin.roundToPx() +
-                    UiTuning.PetLipOverlap.roundToPx())
-                .coerceIn(0, height)
-        val companion = children[2].measure(Constraints.fixed(width, companionHeight))
-        val header = children[3].measure(constraints.copy(minHeight = 0))
-        layout(width, height) {
-            content.placeRelative(0, 0)
-            composer.placeRelative(0, contentHeight)
-            companion.placeRelative(0, 0)
-            header.placeRelative(0, 0)
         }
     }
 }
@@ -111,17 +120,14 @@ internal fun ConversationTitleBar(
         LocalGlassBackdropMotion provides workspaceMotion,
     ) {
         Box(modifier.fillMaxWidth()) {
-            CenteredTitleRow(
-                Modifier.fillMaxWidth()
-                    .windowInsetsPadding(
-                        WindowInsets.statusBars
-                            .union(WindowInsets.displayCutout)
-                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                    )
-                    .height(ConversationTitleBarHeight)
-                    .padding(horizontal = 10.dp)
-                    .testTag("conversation-title-bar"),
-                centerTitle = false,
+            PageTitleRow(
+                title = title,
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .windowInsetsPadding(pageHeaderInsets)
+                        .height(ConversationTitleBarHeight)
+                        .testTag("conversation-title-bar"),
+                titleModifier = Modifier.testTag("conversation-title"),
                 leading = {
                     ConversationNavigationButton(
                         navigationLabel,
@@ -131,19 +137,6 @@ internal fun ConversationTitleBar(
                     ) {
                         NavigationMorph(workspaceMotion)
                     }
-                },
-                title = {
-                    Text(
-                        title,
-                        Modifier.testTag("conversation-title"),
-                        style =
-                            PrismTypography.material.titleLarge.copy(
-                                fontWeight = FontWeight.Normal,
-                            ),
-                        textAlign = TextAlign.Start,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 },
                 trailing = {
                     DshaGlassGroup {
@@ -200,6 +193,39 @@ internal fun ConversationTitleBar(
             )
         }
     }
+}
+
+internal val pageHeaderInsets: WindowInsets
+    @Composable
+    get() =
+        WindowInsets.statusBars
+            .union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+
+@Composable
+internal fun PageTitleRow(
+    title: String,
+    modifier: Modifier,
+    titleModifier: Modifier = Modifier,
+    leading: @Composable () -> Unit,
+    trailing: @Composable () -> Unit = {},
+) {
+    CenteredTitleRow(
+        modifier = modifier.padding(horizontal = 10.dp),
+        centerTitle = false,
+        leading = leading,
+        title = {
+            Text(
+                title,
+                titleModifier,
+                style = PrismTypography.material.titleLarge.copy(fontWeight = FontWeight.Normal),
+                textAlign = TextAlign.Start,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailing = trailing,
+    )
 }
 
 /** Center against the viewport, even when the two action groups have different widths. */

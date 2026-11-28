@@ -1,0 +1,26 @@
+[Unit]
+Description=DSHA OneBot relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=dsha-relay
+Group=dsha-relay
+WorkingDirectory=/opt/dsha-onebot
+EnvironmentFile=/etc/dsha-onebot.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/dsha-onebot/.venv/bin/python -B /opt/dsha-onebot/relay.py --bind 127.0.0.1 --port 6281 --admin-port 6290 --settings /var/lib/dsha-onebot/settings.json --upstream ${ASTRBOT_UPSTREAM}
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StateDirectory=dsha-onebot
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/dsha-onebot
+
+[Install]
+WantedBy=multi-user.target

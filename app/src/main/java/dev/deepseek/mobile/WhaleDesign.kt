@@ -26,7 +26,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal val WhaleBlue = Color(0xFF426EFE)
+internal val WhaleBlue: Color
+    get() =
+        Color(
+            settingsPalette.getValue(
+                SettingsPreferences.accent.takeIf(settingsPalette::containsKey) ?: "蓝",
+            ),
+        )
+// Work and Chat share these shell colors, including during mode transitions.
+internal val WhaleDrawer = Color(0xFFF2F2F0)
+internal val WhaleConversation = Color.White
 internal val WhaleInk = Color(0xFF242424)
 internal val WhaleMuted = Color(0xFF777777)
 internal val WhaleLine = Color(0xFFE5E5E5)
@@ -95,7 +104,7 @@ internal fun WhaleChoice(selected: Boolean, label: String, onClick: () -> Unit) 
             modifier = Modifier.padding(start = 12.dp).weight(1f),
             fontSize = 14.sp,
             lineHeight = 21.sp,
-            color = WhaleInk,
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
@@ -110,21 +119,34 @@ internal fun WhaleSearch(value: String, onChange: (String) -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .height(40.dp)
-            .background(Color(0xFFF0F0F0), ContinuousShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, ContinuousShape(10.dp))
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(AppIcons.Search, null, Modifier.size(17.dp), tint = WhaleMuted)
+        Icon(
+            AppIcons.Search,
+            null,
+            Modifier.size(17.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         BasicTextField(
             value,
             onChange,
             singleLine = true,
             textStyle =
-                MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = WhaleInk),
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                ),
             modifier = Modifier.weight(1f).padding(start = 10.dp),
             decorationBox = { inner ->
                 Box {
-                    if (value.isEmpty()) Text("搜索对话", fontSize = 13.sp, color = WhaleMuted)
+                    if (value.isEmpty())
+                        Text(
+                            "搜索对话",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     inner()
                 }
             },
@@ -163,14 +185,14 @@ internal fun PromptCard(
             title,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
-            color = WhaleInk,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(top = 13.dp),
         )
         Text(
             detail,
             fontSize = 11.sp,
             lineHeight = 17.sp,
-            color = WhaleMuted,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp),
         )
     }
@@ -215,6 +237,7 @@ internal fun WhaleSheet(
     title: String,
     detail: String = "",
     close: () -> Unit,
+    scrollable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     CenterIsland(close) {
@@ -230,7 +253,12 @@ internal fun WhaleSheet(
                     fontWeight = FontWeight.SemiBold,
                 )
                 DshaIconButton("关闭面板", close, size = 44.dp, glass = true) {
-                    Icon(AppIcons.Close, null, Modifier.size(18.dp), tint = WhaleMuted)
+                    Icon(
+                        AppIcons.Close,
+                        null,
+                        Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             if (detail.isNotEmpty())
@@ -238,13 +266,14 @@ internal fun WhaleSheet(
                     detail,
                     fontSize = 12.sp,
                     lineHeight = 19.sp,
-                    color = WhaleMuted,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 14.dp),
                 )
             val scroll = rememberScrollState()
             CompositionLocalProvider(LocalMenuOwnerScroll provides scroll) {
                 Column(
-                    Modifier.weight(1f, fill = false).verticalScroll(scroll),
+                    Modifier.weight(1f, fill = false)
+                        .then(if (scrollable) Modifier.verticalScroll(scroll) else Modifier),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     content = content,
                 )

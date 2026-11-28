@@ -23,6 +23,78 @@
         "alpine-3.24.3.tar.gz": {
           "bytes": 3545963,
           "sha256": "a73bd9ed20a5ed1503a0688957add539e10340c7ca1d9e8c06c34a76ddc5f715"
+        },
+        "base-community-APKINDEX.tar.gz": {
+          "bytes": 2311264,
+          "sha256": "62375df3fb584b8c3cc5439e683443353eeae38574433622c602eeff7517625c"
+        },
+        "base-community-ripgrep-15.1.0-r0.apk": {
+          "bytes": 1292151,
+          "sha256": "2c648b0a72c32ca48f20bd334a1f1cbb083be47cc54c697d6b44a87a3a70c8ed"
+        },
+        "base-community-vim-9.2.1352-r0.apk": {
+          "bytes": 1809189,
+          "sha256": "3a9927759b99b75c23a894f0ae34e87ecb4d367e66e215232709001929d31461"
+        },
+        "base-community-vim-common-9.2.1352-r0.apk": {
+          "bytes": 8503318,
+          "sha256": "13e3d3341a2a8d0f992239625d471971fc960c6d336589e2a1c680d95e340620"
+        },
+        "base-community-xxd-9.2.1352-r0.apk": {
+          "bytes": 9982,
+          "sha256": "2a46bb78c612a45b2bb1015ad9730b431c25d2dc6112232aea653184f2c252f7"
+        },
+        "base-main-APKINDEX.tar.gz": {
+          "bytes": 526103,
+          "sha256": "355e0b532823a83e1ad84b1d6596f081eacfea0bda4632b85157c89946e3ab6d"
+        },
+        "base-main-file-5.47-r2.apk": {
+          "bytes": 9792,
+          "sha256": "7bb5c6bc5b1be0a9d677314f70f8576c38fd00c67cce29d68dc19702538d7c2c"
+        },
+        "base-main-jq-1.8.2-r0.apk": {
+          "bytes": 170308,
+          "sha256": "7645b49342fb5b3216b7a0d6849ff0d2b423bf50513ee5b3cbe6c08405c79817"
+        },
+        "base-main-less-702-r0.apk": {
+          "bytes": 113676,
+          "sha256": "56fdad28f71c0a5eb4bcab90678165e55b40d7771e6013fd6e80457e7e9e7208"
+        },
+        "base-main-libgcc-15.2.0-r5.apk": {
+          "bytes": 99881,
+          "sha256": "8c7854c5671b7bec32768d47cb4086b3e78b9ff347a24cad5cf42e8c6e9b9551"
+        },
+        "base-main-libmagic-5.47-r2.apk": {
+          "bytes": 531221,
+          "sha256": "bc2f1db78a6f2c2959ecdc84bb2b36f7e841347ef67a050f311983d5357009ac"
+        },
+        "base-main-libncursesw-6.6_p20260516-r0.apk": {
+          "bytes": 162671,
+          "sha256": "49a048c29a93046b3fc5e72a21bb55ef537558d026f1064a42d25f42f19a90e9"
+        },
+        "base-main-musl-1.2.6-r3.apk": {
+          "bytes": 415831,
+          "sha256": "9e875b4ad655f8314019075560c88f6b4eb05b7f5eb30f4ed038d4fc56f70da3"
+        },
+        "base-main-nano-9.3-r0.apk": {
+          "bytes": 161574,
+          "sha256": "22f9e80f856b64073dd9a77b30016e2bbd6c3f79ab956f1701cd0294ce6bf737"
+        },
+        "base-main-ncurses-terminfo-base-6.6_p20260516-r0.apk": {
+          "bytes": 22173,
+          "sha256": "dbb8268b7a8c9e98b109dc6bd1a989f846bd49b71a186308a2224f3195620501"
+        },
+        "base-main-oniguruma-6.9.10-r0.apk": {
+          "bytes": 188932,
+          "sha256": "740c64352948cfbfbac6724fead4b953b63a75974a199b259d737bf82b0022ab"
+        },
+        "base-main-pcre2-10.49-r0.apk": {
+          "bytes": 326947,
+          "sha256": "1b5ba9a5570d267b57ff81805887cc7eca915bda4a4be16acc597a5ea4183590"
+        },
+        "base-main-pixman-0.46.4-r0.apk": {
+          "bytes": 245452,
+          "sha256": "c56de0740091e69fe93473de9c676976d3efe5658f131314f7355e07a8c21955"
         }
       }
     },

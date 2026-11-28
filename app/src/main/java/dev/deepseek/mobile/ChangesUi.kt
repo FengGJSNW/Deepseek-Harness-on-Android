@@ -56,7 +56,7 @@ internal fun ChangesPanel() {
                     DshaTextButton(onClick = { mode = id }) {
                         if (id == mode)
                             Icon(AppIcons.Check, null, Modifier.padding(end = 4.dp).size(13.dp))
-                        Text(title, fontSize = 12.sp)
+                        DshaButtonLabel(title, fontSize = 12.sp)
                     }
                 }
             }

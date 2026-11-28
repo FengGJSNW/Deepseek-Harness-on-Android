@@ -172,6 +172,92 @@ class GlassLensTest {
     }
 
     @Test
+    fun regularEdgeFollowsBackdropAndHasDarkerSidesThanPoles() {
+        fun sample(background: Int): Bitmap {
+            val lens = GlassLens()
+            lens.resize(144f, 144f, 72f, density = 3f, gutter = 30f)
+            val node = RenderNode("source-derived-glass-edge")
+            node.setPosition(0, 0, 204, 204)
+            node.setRenderEffect(lens.androidEffect)
+            node.beginRecording(204, 204).drawColor(background)
+            node.endRecording()
+            return renderHardware(node, 204, 204)
+        }
+        val light = sample(Color.rgb(220, 220, 220))
+        val dark = sample(Color.rgb(40, 40, 40))
+        try {
+            val side = Color.red(light.getPixel(30, 102))
+            val pole = Color.red(light.getPixel(102, 30))
+            // Sample the narrow band from 0.67 to 2 dp inside the contour, not one fixed
+            // pixel in its fading tail. The processed-glass hairline can shift the peak.
+            val shine = (32..35).maxOf { y -> Color.red(light.getPixel(102, y)) }
+            val inside = Color.red(light.getPixel(102, 48))
+            assertTrue("sides darken more than top/bottom: $side / $pole", side + 20 < pole)
+            assertTrue(
+                "narrow highlight sits immediately inside the boundary: $shine / $pole",
+                shine > pole + 15,
+            )
+            assertTrue("highlight fades toward the interior: $shine / $inside", shine > inside + 8)
+            assertTrue(
+                "line adapts to the processed glass, never a fixed gray",
+                Color.red(dark.getPixel(30, 102)) + 45 < side,
+            )
+        } finally {
+            light.recycle()
+            dark.recycle()
+        }
+    }
+
+    @Test
+    fun hairlineUsesFrostedGlassAndKeepsItsAlpha() {
+        fun sample(blur: Float): Bitmap {
+            val lens = GlassLens()
+            lens.resize(
+                360f,
+                160f,
+                48f,
+                density = 2f,
+                gutter = 48f,
+                blur = blur,
+                tint = androidx.compose.ui.graphics.Color.Transparent,
+            )
+            val node = RenderNode("glass-hairline-contrast")
+            node.setPosition(0, 0, 456, 256)
+            node.setRenderEffect(lens.androidEffect)
+            val canvas = node.beginRecording(456, 256)
+            canvas.drawColor(Color.WHITE)
+            val ink = Paint().apply { color = Color.rgb(20, 40, 160) }
+            for (x in 0 until 456 step 16) {
+                canvas.drawRect(x.toFloat(), 0f, x + 8f, 256f, ink)
+            }
+            node.endRecording()
+            return renderHardware(node, 456, 256)
+        }
+        val clear = sample(0f)
+        val frost = sample(8f)
+        try {
+            // First fully covered row, inside the 0.67 dp line, across the flat top.
+            // The old raw-backdrop pass leaves full stripe contrast here despite blur.
+            fun contrast(image: Bitmap): Int {
+                val values = (144..312).map { Color.red(image.getPixel(it, 49)) }
+                return values.max() - values.min()
+            }
+            assertTrue("clear texture is present in the fixture", contrast(clear) > 70)
+            assertTrue("no sharp background strip through the frosted rim", contrast(frost) < 12)
+            for (x in 144..312) {
+                assertEquals(
+                    "hairline does not punch transparent holes",
+                    255,
+                    Color.alpha(frost.getPixel(x, 49)),
+                )
+            }
+        } finally {
+            clear.recycle()
+            frost.recycle()
+        }
+    }
+
+    @Test
     fun renderEffectSnapshotsUniformsBeforeLaterShaderChanges() {
         val shader =
             RuntimeShader(

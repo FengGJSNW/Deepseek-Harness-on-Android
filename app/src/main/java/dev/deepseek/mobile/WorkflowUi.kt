@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
@@ -110,11 +111,9 @@ private fun ModeRow(mode: WorkMode, selected: Boolean, onClick: () -> Unit) {
 @Composable
 internal fun WorkflowWorkspace(c: Conversation) {
     val tasks = AssistantState.tasks.filter { it.sessionId == c.id }.takeLast(20).asReversed()
-    var chosen by
-        remember(c.id, tasks.firstOrNull()?.id) {
-            mutableStateOf(tasks.firstOrNull()?.id.orEmpty())
-        }
-    val task = tasks.firstOrNull { it.id == chosen }
+    // Empty means follow the latest task until the user explicitly picks a historical one.
+    var chosen by rememberSaveable(c.id) { mutableStateOf("") }
+    val task = tasks.firstOrNull { it.id == chosen } ?: tasks.firstOrNull()
     val plan = task?.workPlan ?: c.workPlan
     val records = task?.verifications?.toList().orEmpty()
     val active = AssistantState.running?.sessionId == c.id
@@ -169,13 +168,15 @@ internal fun WorkflowWorkspace(c: Conversation) {
                             tasks.forEachIndexed { index, value ->
                                 DshaButton(
                                     onClick = { chosen = value.id },
+                                    modifier =
+                                        Modifier.semantics { selected = value.id == task?.id },
                                     style =
-                                        if (value.id == chosen) DshaButtonStyle.Filled
+                                        if (value.id == task?.id) DshaButtonStyle.Filled
                                         else DshaButtonStyle.Tonal,
                                     contentPadding =
                                         PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 ) {
-                                    Text(if (index == 0) "最近任务" else value.text.take(12))
+                                    DshaButtonLabel(if (index == 0) "最近任务" else value.text.take(12))
                                 }
                             }
                         }
@@ -257,7 +258,7 @@ internal fun WorkflowWorkspace(c: Conversation) {
                         enabled = !active,
                         modifier = Modifier.fillMaxWidth().testTag("workflow-continue"),
                     ) {
-                        Text(if (active) "当前任务进行中" else "按此计划准备下一次任务", fontSize = 13.sp)
+                        DshaButtonLabel(if (active) "当前任务进行中" else "按此计划准备下一次任务", fontSize = 13.sp)
                     }
                 }
             }

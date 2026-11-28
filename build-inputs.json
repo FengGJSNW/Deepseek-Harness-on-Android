@@ -1,4 +1,6 @@
 [
+  "app/src/main/assets/prompt-catalog.json",
+  "web/prompt-text.ts",
   "app/src/main/assets/workflow-policy.json",
   "web/workflow.ts",
   "web/team.ts",

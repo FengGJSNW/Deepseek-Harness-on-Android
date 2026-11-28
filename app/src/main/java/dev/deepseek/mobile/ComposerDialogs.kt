@@ -16,7 +16,7 @@ import org.json.JSONObject
 
 /** Options rendered inside their own toolbar-anchored popup. */
 @Composable
-internal fun ColumnScope.ComposerOptions(kind: String, c: Conversation, close: () -> Unit) {
+internal fun ColumnScope.ComposerOptions(kind: String, c: Conversation) {
     val afterReturn = LocalAfterMenuReturn.current
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -31,7 +31,7 @@ internal fun ColumnScope.ComposerOptions(kind: String, c: Conversation, close: (
             color = WhaleMuted,
             fontWeight = FontWeight.Medium,
         )
-        if (kind == "terminal") SandboxSwitch(c)
+        if (kind == "terminal") SandboxSwitch(c, compact = true)
     }
     val running = AssistantState.running?.takeIf { it.sessionId == c.id }
     if (running != null && kind in setOf("access", "terminal")) {
@@ -60,10 +60,10 @@ internal fun ColumnScope.ComposerOptions(kind: String, c: Conversation, close: (
     when (kind) {
         "attach" -> {
             ToolbarOptionRow(AppIcons.Image, "图片", "最多 4 张", false) {
-                afterReturn { MainActivity.current?.pickImage() }
+                MainActivity.current?.pickImage()
             }
             ToolbarOptionRow(AppIcons.Description, "文件与文档", "PDF、Office、文本等 · 最多 32MB", false) {
-                afterReturn { MainActivity.current?.pickText() }
+                MainActivity.current?.pickText()
             }
         }
         "access" ->
@@ -82,43 +82,65 @@ internal fun ColumnScope.ComposerOptions(kind: String, c: Conversation, close: (
                 ) {
                     c.access = value
                     AssistantState.persist()
-                    close()
                 }
             }
         "terminal" -> {
-            SandboxSelection(c)
-            ToolbarOptionRow(AppIcons.Terminal, "关闭终端", "", !c.terminalEnabled, WhaleMuted) {
+            val terminalContext = androidx.compose.ui.platform.LocalContext.current
+            TerminalGroupLabel("手机环境")
+            GlassMenuRow(
+                AppIcons.Terminal,
+                "关闭终端",
+                selected = !c.terminalEnabled,
+                tint = WhaleMuted,
+                compact = true,
+            ) {
                 c.terminalEnabled = false
                 AssistantState.persist()
-                close()
             }
-            TerminalLevel.entries
-                .filter { it !in setOf(TerminalLevel.ISOLATED, TerminalLevel.SANDBOX) }
-                .forEach { level ->
-                    ToolbarOptionRow(
-                        terminalIcon(level.key),
-                        level.title,
-                        "",
-                        c.terminalEnabled && c.terminalLevel == level.key,
-                        terminalColor(level.key),
-                    ) {
-                        selectTerminalLevel(c, level)
-                        close()
-                    }
+            phoneTerminalChoices(c).forEach { level ->
+                val title = terminalOptionTitle(level)
+                GlassMenuRow(
+                    terminalIcon(level.key),
+                    title.text,
+                    detail =
+                        listOf(title.status, terminalPolicyDetail(level))
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · "),
+                    selected = c.terminalEnabled && c.terminalLevel == level.key,
+                    tint = terminalColor(level.key),
+                    compact = true,
+                    strikeTitle = title.unauthorized,
+                    singleLineTitle = true,
+                ) {
+                    selectTerminalLevel(terminalContext, c, level)
                 }
-            GlassMenuDivider()
-            ToolbarOptionRow(AppIcons.Terminal, "Sandbox 终端", "选择一个 Sandbox 进入", false) {
+            }
+            GlassMenuGap()
+            TerminalGroupLabel("Sandbox 环境")
+            SandboxSelection(c, compact = true)
+            GlassMenuRow(AppIcons.Terminal, "Sandbox 终端", compact = true) {
                 afterReturn { WorkspaceState.open(WorkspaceTab.SandboxAccess) }
             }
         }
     }
 }
 
+@Composable
+internal fun TerminalGroupLabel(label: String) {
+    Text(
+        label,
+        Modifier.padding(start = 8.dp, top = 3.dp, bottom = 1.dp),
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        color = WhaleMuted,
+    )
+}
+
 private fun terminalTitle(enabled: Boolean, level: String) =
     if (enabled) TerminalLevel.of(level).title else "已关闭"
 
 @Composable
-private fun ToolbarOptionRow(
+internal fun ToolbarOptionRow(
     icon: ImageVector,
     title: String,
     detail: String,
@@ -126,5 +148,13 @@ private fun ToolbarOptionRow(
     tint: Color = WhaleBlue,
     click: () -> Unit,
 ) {
-    GlassMenuRow(icon, title, detail, selected, if (tint == WhaleBlue) WhaleInk else tint, click)
+    GlassMenuRow(
+        icon,
+        title,
+        detail,
+        selected,
+        if (tint == WhaleBlue) WhaleInk else tint,
+        iconBeforeText = true,
+        onClick = click,
+    )
 }

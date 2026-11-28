@@ -105,15 +105,17 @@ internal class PackageManager(
     }
 
     fun requests(): List<JSONObject> =
-        root
-            .listFiles()
-            .orEmpty()
-            .filter { it.extension == "json" }
-            .mapNotNull {
-                runCatching { JSONObject(String(AtomicFile(it).readFully())) }.getOrNull()
-            }
-            .sortedByDescending { it.optLong("at") }
-            .take(100)
+        synchronized(root.path.intern()) {
+            root
+                .listFiles()
+                .orEmpty()
+                .filter { it.extension == "json" }
+                .mapNotNull {
+                    runCatching { JSONObject(String(AtomicFile(it).readFully())) }.getOrNull()
+                }
+                .sortedByDescending { it.optLong("at") }
+                .take(100)
+        }
 
     private fun update(item: JSONObject) =
         synchronized(root.path.intern()) {

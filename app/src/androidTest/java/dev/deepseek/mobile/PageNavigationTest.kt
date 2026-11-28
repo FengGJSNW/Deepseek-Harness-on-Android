@@ -32,7 +32,7 @@ class PageNavigationTest {
                 MaterialTheme { FontEnvironment { SettingsScreen(onCreatePlugin = {}) {} } }
             }
         }
-        for (title in listOf("记忆", "API Key", "Agent 行为", "权限", "Sandbox", "扩展", "数据备份", "关于")) {
+        for (title in listOf("记忆", "模型与连接", "Agent 行为", "权限", "沙箱", "扩展", "数据备份", "关于")) {
             android.util.Log.i("DSHA-PageTest", "Opening settings: $title")
             ui.onNodeWithText(title).performScrollTo().performClick()
             ui.waitForIdle()
@@ -40,7 +40,7 @@ class PageNavigationTest {
             ui.waitForIdle()
         }
         ui.onNodeWithText("外观").performScrollTo().performClick()
-        for (title in listOf("字体", "液态玻璃（实验性）", "桌宠")) {
+        for (title in listOf("字体", "卡片效果", "桌宠")) {
             android.util.Log.i("DSHA-PageTest", "Opening appearance: $title")
             ui.onNodeWithText(title).performScrollTo().performClick()
             if (title == "桌宠") {

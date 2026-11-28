@@ -6,6 +6,7 @@ import dev.deepseek.mobile.AssistantState
 import dev.deepseek.mobile.PhoneTask
 import dev.deepseek.mobile.harness.*
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,6 +68,7 @@ internal class RuntimeManager(
     private data class Active(
         val vm: LinuxVm,
         val imported: MutableSet<String> = mutableSetOf(),
+        val attachmentImportDigests: MutableMap<String, MutableMap<String, String>> = mutableMapOf(),
         var terminal: RuntimeTerminal? = null,
         var disks: List<SandboxDisk> = emptyList(),
     )
@@ -239,7 +241,9 @@ internal class RuntimeManager(
         if (active.isNotEmpty()) {
             val idle = active.entries.firstOrNull { it.value.terminal == null }
             check(idle != null) { "请先关闭一个本地终端，再打开其他工作域" }
-            release(idle.key, idle.value)
+            // Cancelling the new preparation must not interrupt another instance's checkpoint.
+            withContext(NonCancellable) { release(idle.key, idle.value) }
+            currentCoroutineContext().ensureActive()
         }
         var record = info(scope)
         require(record.kind.available) { "${record.kind.title} 尚未提供可用镜像；请选择已实现的运行环境" }
@@ -253,6 +257,7 @@ internal class RuntimeManager(
                 dir,
                 publicNetworkOnly = true,
                 release = preset.release,
+                publicDnsFallback = { SandboxManager.get(context).get(scope.id)?.let { it.internet && !it.deleting && it.publicDnsFallback } == true },
             ) {
                 networkAllowed(scope)
             }
@@ -261,33 +266,106 @@ internal class RuntimeManager(
                 val current = info(scope)
                 _states.value += scope.key to current.copy(detail = progress)
             }
-            if (!boot.optBoolean("restored")) initializeAlpine(vm, scope)
-            if (!boot.optBoolean("restored") || !File(dir, "preset-ready.json").isFile) {
-                prepareLightPackages(vm, scope, { bootstrapAllowed(scope) }, preset)
-                vm.snapshot()
+            val restored = boot.optBoolean("restored")
+            if (!restored) initializeAlpine(vm, scope)
+            val presetReady = File(dir, "preset-ready.json")
+            val pending = File(dir, "common-tools-v1.pending")
+            val creating = !restored || pending.isFile
+            if (!restored)
                 withContext(Dispatchers.IO) {
-                    File(dir, "preset-ready.json").writeText(preset.json().toString())
+                    File(dir, "common-tools-v1.ready").delete()
+                    presetReady.delete()
+                    pending.writeText("1")
                 }
+            val needsPreset = !restored || !presetReady.isFile
+            if (needsPreset && preset.packages.isNotEmpty()) {
+                prepareLightPackages(vm, scope, { bootstrapAllowed(scope) }, preset)
             }
+            val toolsNotice = prepareCommonTools(vm, scope, preset, dir, restored, creating)
+            if (needsPreset)
+                withContext(Dispatchers.IO) { presetReady.writeText(preset.json().toString()) }
+            if (creating) withContext(Dispatchers.IO) { pending.delete() }
             val entry = Active(vm)
             entry.disks = SandboxDisks.get(context).attach(vm, scope.id)
+            currentCoroutineContext().ensureActive()
             active[scope.key] = entry
             record =
                 record.copy(
                     phase = "ready",
-                    detail = "环境就绪 · /workspace",
+                    detail = "环境就绪 · " + (toolsNotice ?: "/workspace"),
                     savedAt = System.currentTimeMillis(),
                 )
             update(record)
-            if (!boot.optBoolean("restored")) vm.snapshot()
+            // The preset is already durable. Disk mounts are rebuilt by attach on every restore.
             return entry
         } catch (error: Throwable) {
             withContext(NonCancellable) {
-                vm.close()
-                update(record.copy(phase = "broken", detail = error.message ?: "初始化失败，可重试"))
+                try {
+                    vm.close()
+                } catch (cleanup: Exception) {
+                    error.addSuppressed(cleanup)
+                }
+                if (active[scope.key]?.vm === vm) active.remove(scope.key)
+                update(
+                    record.copy(
+                        phase = if (error is CancellationException) "interrupted" else "broken",
+                        detail =
+                            if (error is CancellationException) "准备已中断，可从完整检查点重试"
+                            else error.message ?: "初始化失败，可重试",
+                    ),
+                )
             }
             throw error
         }
+    }
+
+    private suspend fun prepareCommonTools(
+        vm: LinuxVm,
+        scope: WorkspaceScope,
+        preset: SandboxPreset,
+        dir: File,
+        restored: Boolean,
+        creating: Boolean,
+    ): String? {
+        val marker = File(dir, "common-tools-v1.ready")
+        if (restored && marker.isFile) return null
+        val installed =
+            vm.execute(
+                    "apk --no-network --repositories-file /dev/null info -e $COMMON_TOOL_PACKAGES",
+                    root = "/mnt/alpine",
+                    timeout = 15,
+                )
+                .optInt("exitCode", -1) == 0
+        val available =
+            preset.release == AlpineRelease.V324 && RuntimeImages.get(context).hasBasePackages()
+        if (!installed && !available && !(creating && bootstrapAllowed(scope))) {
+            check(!creating) {
+                if (preset.release == AlpineRelease.V324) "请导入新版 Lite 镜像，或允许网络能力后重试"
+                else "此 Alpine 版本没有离线基础工具包，请允许网络能力后重试"
+            }
+            return if (preset.release == AlpineRelease.V324) "导入新版 Lite ZIP 并重启实例可离线补齐常用工具"
+            else "此版本可在联网后执行 apk add $COMMON_TOOL_PACKAGES 补齐工具"
+        }
+        if (!installed) {
+            try {
+                prepareLightPackages(
+                    vm,
+                    scope,
+                    { creating && bootstrapAllowed(scope) },
+                    preset,
+                    common = true,
+                    existingInstance = !creating,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (creating) throw error
+                return "常用工具补装未完成 · ${error.message.orEmpty().take(160)}"
+            }
+        }
+        if (!installed || !restored) vm.snapshot()
+        withContext(Dispatchers.IO) { marker.writeText("1") }
+        return null
     }
 
     private fun bootstrapAllowed(scope: WorkspaceScope): Boolean {
@@ -354,7 +432,7 @@ internal class RuntimeManager(
                 )
             }
         } finally {
-            vm.close()
+            withContext(NonCancellable) { vm.close() }
         }
     }
 
@@ -363,35 +441,50 @@ internal class RuntimeManager(
         scope: WorkspaceScope,
         allowed: () -> Boolean,
         preset: SandboxPreset = SandboxPreset(),
+        common: Boolean = false,
+        existingInstance: Boolean = false,
     ) {
+        val groups = if (common) listOf("常用工具" to COMMON_TOOL_PACKAGES) else preset.packages
+        if (groups.isEmpty()) return
         val repository = "/var/cache/dsha-repo"
         val root = "/mnt/alpine"
         val options = "--no-network --repositories-file $repository/repositories"
+        val images = RuntimeImages.get(context)
         val bundled =
-            preset.offlineTools &&
-                preset.release == AlpineRelease.V324 &&
-                !preset.nodeCurrent &&
-                RuntimeImages.get(context).hasImage("tools")
+            preset.release == AlpineRelease.V324 &&
+                if (common) images.hasBasePackages()
+                else preset.offlineTools && !preset.nodeCurrent && images.hasImage("tools")
         suspend fun packageFile(path: String): ByteArray =
-            if (bundled) RuntimeImages.get(context).toolPackage(path)
-            else RuntimeArtifacts.lightRepositoryFile(context, path, preset.release, allowed)
+            when {
+                !bundled ->
+                    RuntimeArtifacts.lightRepositoryFile(context, path, preset.release, allowed)
+                common -> images.basePackage(path)
+                else -> images.toolPackage(path)
+            }
         val packagePath =
             Regex("/var/cache/dsha-repo/((?:main|community)/x86/[A-Za-z0-9._+~-]+[.]apk)")
         var indexed = false
-        for ((label, packages) in preset.packages) {
-            val installed =
-                vm.execute(
-                    "for package in $packages; do apk info -e \"\$package\" || exit 1; done",
-                    root = root,
-                    timeout = 15,
-                )
-            if (installed.optInt("exitCode", -1) == 0) continue
+        for ((label, packages) in groups) {
+            if (!common) {
+                val installed =
+                    vm.execute(
+                        "apk --no-network --repositories-file /dev/null info -e $packages",
+                        root = root,
+                        timeout = 15,
+                    )
+                if (installed.optInt("exitCode", -1) == 0) continue
+            }
             if (!indexed) {
                 update(
                     info(scope)
                         .copy(
                             phase = "initializing",
-                            detail = if (bundled) "使用 DSHA Tool 签名索引" else "下载 Alpine 签名索引",
+                            detail =
+                                when {
+                                    !bundled -> "下载 Alpine 签名索引"
+                                    common -> "使用 Lite 镜像内的签名索引"
+                                    else -> "使用 DSHA Tool 签名索引"
+                                },
                         ),
                 )
                 for (repo in listOf("main", "community")) {
@@ -421,6 +514,15 @@ internal class RuntimeManager(
                     .distinct()
                     .toList()
             check(paths.size in 1..128) { "Alpine 未返回有效的 $label 下载清单" }
+            if (existingInstance) {
+                val transaction =
+                    vm.execute("apk $options add --simulate $packages", root = root, timeout = 60)
+                checkResult(transaction, "检查已有实例的安装计划")
+                checkCommonToolMigrationPlan(
+                    transaction.optString("stdout") + "\n" + transaction.optString("stderr"),
+                    paths,
+                )
+            }
             var bytes = 0L
             for ((index, path) in paths.withIndex()) {
                 _states.value +=
@@ -452,7 +554,12 @@ internal class RuntimeManager(
                 ),
                 "清理临时安装包",
             )
-            vm.snapshot()
+            if (!common) {
+                // A completed checkpoint must not retain this attempt's staging repository.
+                checkResult(vm.execute("rm -rf $repository", root = root), "清理临时软件源")
+                indexed = false
+                vm.snapshot()
+            }
         }
         checkResult(vm.execute("rm -rf $repository", root = root), "清理临时软件源")
     }
@@ -471,11 +578,22 @@ internal class RuntimeManager(
         )
         checkResult(
             vm.execute(
-                "set -e; gzip -dc /mnt/alpine.tar.gz | tar -xf - -C /mnt/alpine; mkdir -p /mnt/alpine/proc /mnt/alpine/dev /mnt/alpine/sys /mnt/alpine/workspace; mount -t proc proc /mnt/alpine/proc; mount --rbind /dev /mnt/alpine/dev; mount -t sysfs sysfs /mnt/alpine/sys; printf 'nameserver 192.168.86.1\\n' > /mnt/alpine/etc/resolv.conf; udhcpc -i eth0 -q -n",
-                timeout = if (largeImage) 300 else 90,
+                "set -o pipefail; gzip -dc /mnt/alpine.tar.gz | tar -xf - -C /mnt/alpine",
+                timeout = if (largeImage) 900 else 300,
+                preparingBase = true,
             ),
-            "Linux 初始化",
+            "解压 Linux 文件系统",
         )
+        update(info(scope).copy(phase = "initializing", detail = "挂载 Linux 设备与工作目录"))
+        checkResult(
+            vm.execute(
+                "set -e; mkdir -p /mnt/alpine/proc /mnt/alpine/dev /mnt/alpine/sys /mnt/alpine/workspace; mount -t proc proc /mnt/alpine/proc; mount --rbind /dev /mnt/alpine/dev; mount -t sysfs sysfs /mnt/alpine/sys; printf 'nameserver 192.168.86.1\\n' > /mnt/alpine/etc/resolv.conf",
+            ),
+            "挂载 Linux 设备与工作目录",
+        )
+        update(info(scope).copy(phase = "initializing", detail = "配置 Linux 虚拟网络"))
+        vm.configureGuestNetwork()
+        vm.prepareAlpineTemp()
     }
 
     private fun checkResult(result: JSONObject, stage: String) {
@@ -713,6 +831,32 @@ internal class RuntimeManager(
         }
     }
 
+    /** Read a bounded preview by a fixed inode, never through a guest shell or symbolic link. */
+    suspend fun previewWorkspaceFile(
+        task: PhoneTask,
+        sandboxId: String,
+        path: String,
+        lines: Int,
+        limit: Int,
+        onStarted: () -> Unit,
+    ): JSONObject = lock.withLock {
+        require(sandboxId.isNotBlank() && task.acceptsSandbox(sandboxId))
+        require(path.startsWith("/workspace/"))
+        val relative = WorkspaceManager.validPath(path.removePrefix("/workspace/"))
+        require(relative.substringAfterLast('/') in setOf("AGENTS.md", "CLAUDE.md"))
+        require(lines in 1..100)
+        checkFilePermission(task, relative, Capability.WORKSPACE_READ, requireAllow = true,
+            reviewedPath = "/workspace/$relative",)
+        val record = SandboxManager.get(context).requireAccess(sandboxId, task)
+        val entry = managedMachine(record)
+        importManagedAttachments(task, record.scope, entry)
+        currentCoroutineContext().ensureActive()
+        onStarted()
+        entry.vm.guestPreview("/alpine/workspace/$relative", lines, limit.coerceIn(1, 65536))
+            .put("runtime", info(record.scope).json()).put("sandboxId", sandboxId)
+            .put("workspace", "/workspace")
+    }
+
     private suspend fun checkpoint(key: String, entry: Active) {
         val record = _states.value[key] ?: return
         update(record.copy(phase = "saving", detail = "保存环境与数据磁盘"))
@@ -768,7 +912,14 @@ internal class RuntimeManager(
         val guest = "-"
         entry.vm.onPty = onData
         entry.vm.onPtyExit = onExit
-        val id = entry.vm.openPty(root = "/mnt/alpine", tree = guest)
+        val id =
+            try {
+                entry.vm.openPty(root = "/mnt/alpine", tree = guest)
+            } catch (error: Throwable) {
+                entry.vm.onPty = { _, _ -> }
+                entry.vm.onPtyExit = { _, _ -> }
+                throw error
+            }
         RuntimeTerminal(entry.vm, id, null, scope).also {
             entry.terminal = it
             update(info(scope).copy(phase = "running", detail = "本地交互终端"))
@@ -795,12 +946,12 @@ internal class RuntimeManager(
         }
     }
 
-    private fun checkLegacyFilePolicy(task: PhoneTask, path: String, mode: String) {
-        if (task.access == "full" || task.terminalConfig.isBlank()) return
-        val snapshot = JSONObject(task.terminalConfig)
-        if (!snapshot.has("rules")) return
-        val policy = dev.deepseek.mobile.terminal.TerminalPolicy(snapshot.getString("rules"))
-        if (!policy.hasPathRules) return
+    private fun checkLegacyFilePolicy(task: PhoneTask, path: String, mode: String, reviewedPath: String? = null) {
+        if (task.access == "full") return
+        val rules = task.terminalConfig.takeIf { it.isNotBlank() }?.let { JSONObject(it).optString("rules") }
+        val policy = dev.deepseek.mobile.terminal.TerminalPolicy(
+            rules?.takeIf { it.isNotBlank() } ?: dev.deepseek.mobile.terminal.TerminalPolicy.sandboxDefaults(),
+        )
         val result =
             policy.inspectPaths(
                 listOf(dev.deepseek.mobile.terminal.PathUse(path, mode)),
@@ -809,8 +960,8 @@ internal class RuntimeManager(
         check(result.decision != dev.deepseek.mobile.terminal.RuleDecision.DENY) {
             "文件被命令配置禁止：${result.reasons.joinToString()}"
         }
-        check(result.decision != dev.deepseek.mobile.terminal.RuleDecision.SENSITIVE) {
-            "此文件需要逐路径审批；请将这条旧路径规则迁移到统一权限的 ASK 规则"
+        check(result.decision != dev.deepseek.mobile.terminal.RuleDecision.SENSITIVE || reviewedPath == path) {
+            "此文件需要单独审批，请使用实际文件路径重试"
         }
     }
 
@@ -820,11 +971,12 @@ internal class RuntimeManager(
         args: JSONObject,
         worktreeId: String = task.id,
         sandboxId: String = task.sandboxId,
+        reviewedPath: String? = null,
     ): JSONObject = lock.withLock {
         check(sandboxId.isBlank() && !task.sandboxOnly || task.acceptsSandbox(sandboxId)) {
             "此 Sandbox 不在本任务获准访问的范围内"
         }
-        if (sandboxId.isNotBlank()) return@withLock managedFile(task, sandboxId, method, args)
+        if (sandboxId.isNotBlank()) return@withLock managedFile(task, sandboxId, method, args, reviewedPath)
         val scope = prepareTask(task)
         val tree = withContext(Dispatchers.IO) { workspaces.begin(scope, worktreeId, task.id) }
         val live = active[scope.key]
@@ -833,7 +985,7 @@ internal class RuntimeManager(
         if (method == "workspace_list") {
             val prefix = args.optString("path").removePrefix("/workspace").trim('/')
             if (prefix.isNotEmpty()) WorkspaceManager.validPath(prefix)
-            checkLegacyFilePolicy(task, "/workspace/$prefix", "r")
+            checkLegacyFilePolicy(task, "/workspace/$prefix", "r", reviewedPath)
             val children = linkedMapOf<String, JSONObject>()
             files.forEach { (path, version) ->
                 val relative =
@@ -868,6 +1020,7 @@ internal class RuntimeManager(
             task,
             "/workspace/$path",
             if (method == "workspace_write") "w" else "r",
+            reviewedPath,
         )
         if (method == "workspace_read") {
             var name = path
@@ -903,7 +1056,7 @@ internal class RuntimeManager(
                 }
             }
             check(!version.link) { "符号链接循环" }
-            checkLegacyFilePolicy(task, "/workspace/$name", "r")
+            checkLegacyFilePolicy(task, "/workspace/$name", "r", reviewedPath)
             val bytes = withContext(Dispatchers.IO) { workspaces.content(version) }
             require(bytes.size <= 100000) { "文件超过100KB，请使用终端分页读取或发布文件预览" }
             val text =
@@ -947,6 +1100,7 @@ internal class RuntimeManager(
         path: String,
         worktreeId: String = task.id,
         sandboxId: String = task.sandboxId,
+        reviewedPath: String? = null,
     ): ByteArray = lock.withLock {
         check(sandboxId.isBlank() && !task.sandboxOnly || task.acceptsSandbox(sandboxId)) {
             "此 Sandbox 不在本任务获准访问的范围内"
@@ -954,7 +1108,7 @@ internal class RuntimeManager(
         if (sandboxId.isNotBlank()) {
             val record = SandboxManager.get(context).requireAccess(sandboxId, task)
             val relative = WorkspaceManager.validPath(path.removePrefix("/workspace/"))
-            checkFilePermission(task, relative, Capability.WORKSPACE_READ, requireAllow = true)
+            checkFilePermission(task, relative, Capability.WORKSPACE_READ, requireAllow = true, reviewedPath = reviewedPath)
             val entry = managedMachine(record)
             importManagedAttachments(task, record.scope, entry)
             val vm = entry.vm
@@ -969,7 +1123,7 @@ internal class RuntimeManager(
         val tree = withContext(Dispatchers.IO) { workspaces.begin(scope, worktreeId, task.id) }
         active[scope.key]?.takeIf { worktreeId in it.imported }?.let { exportTree(it, tree) }
         val relative = WorkspaceManager.validPath(path.removePrefix("/workspace/"))
-        checkLegacyFilePolicy(task, "/workspace/$relative", "r")
+        checkLegacyFilePolicy(task, "/workspace/$relative", "r", reviewedPath)
         check(
             permissions
                 .evaluate(
@@ -1197,24 +1351,42 @@ internal class RuntimeManager(
 
     suspend fun startManaged(record: SandboxRecord): String = lock.withLock {
         val scope = record.scope
-        if (info(scope).phase == "not_initialized") update(info(scope).copy(kind = record.base))
-        val entry = machine(scope)
+        currentCoroutineContext().ensureActive()
+        // Repeated Start must not probe/close a VM already owned by a live terminal or session.
+        if (active[scope.key]?.vm?.failed == "")
+            return@withLock record.diagnostics.ifBlank { "环境已就绪" }
         try {
-            update(info(scope).copy(phase = "initializing", detail = "检查文件系统、Shell 和基础命令"))
+            if (info(scope).phase == "not_initialized") update(info(scope).copy(kind = record.base))
+            val entry = machine(scope)
+            val ready = info(scope)
+            update(ready.copy(phase = "initializing", detail = "检查文件系统、Shell 和基础命令"))
             val probe =
                 entry.vm.execute(
-                    "set -e; test -w /workspace; printf 'Shell: '; command -v sh; printf 'CPU: '; uname -m; printf 'Alpine: '; cat /etc/alpine-release; printf '工具: '; for tool in apk git ssh curl python3 node; do command -v \"\$tool\" || true; done",
+                    "set -e; test -w /workspace; printf 'Shell: '; command -v sh; printf 'CPU: '; uname -m; printf 'Alpine: '; cat /etc/alpine-release; printf '工具: '; for tool in apk vim nano less jq rg file git ssh curl python3 node; do command -v \"\$tool\" || true; done",
                     root = "/mnt/alpine",
                 )
             checkResult(probe, "环境检测")
             val diagnostics = probe.getString("stdout")
-            update(info(scope).copy(phase = "ready", detail = "环境就绪 · /workspace"))
+            currentCoroutineContext().ensureActive()
+            update(ready.copy(phase = "ready"))
             (diagnostics + "\n" + entry.vm.bootLog.takeLast(3500)).trim()
         } catch (error: Throwable) {
             withContext(NonCancellable) {
-                entry.vm.close()
-                active.remove(scope.key)
-                update(info(scope).copy(phase = "broken", detail = error.message ?: "环境检测失败"))
+                val entry = active.remove(scope.key)
+                try {
+                    entry?.vm?.close()
+                } catch (cleanup: Exception) {
+                    error.addSuppressed(cleanup)
+                }
+                update(
+                    info(scope)
+                        .copy(
+                            phase = if (error is CancellationException) "interrupted" else "broken",
+                            detail =
+                                if (error is CancellationException) "准备已中断，可重试；已有文件和检查点保留"
+                                else error.message ?: "环境检测失败，可重试",
+                        ),
+                )
             }
             throw error
         }
@@ -1242,15 +1414,116 @@ internal class RuntimeManager(
         return machine(scope)
     }
 
+    /** Import only current-turn attachment IDs explicitly selected by a non-Only Work agent. */
+    suspend fun importSelectedAttachments(
+        task: PhoneTask,
+        sandboxId: String,
+        attachmentIds: List<String>,
+    ): List<JSONObject> = lock.withLock {
+        check(!task.sandboxOnly) { "Only Sandbox 使用本轮默认附件导入" }
+        check(task.workMode == dev.deepseek.mobile.workflow.WorkMode.EXECUTE) { "当前模式不能导入附件" }
+        check(task.access !in setOf("none", "read")) { "当前任务没有写入权限" }
+        check(task.fileTools) { "文件工具未开启" }
+        check(task.acceptsSandbox(sandboxId)) { "此 Sandbox 不在本任务获准访问的范围内" }
+        require(attachmentIds.isNotEmpty() && attachmentIds.size <= 10) { "请提供 1–10 个本轮附件 ID" }
+        check(attachmentIds.distinct().size == attachmentIds.size) { "附件 ID 不能重复" }
+        check(attachmentIds.all { it in task.files || it in task.images }) { "只能导入本轮附件" }
+        val record = SandboxManager.get(context).requireAccess(sandboxId, task)
+        val entry = managedMachine(record)
+        importSelectedAttachmentsInto(task, record.scope, entry, attachmentIds)
+    }
+
+    private suspend fun importSelectedAttachmentsInto(
+        task: PhoneTask,
+        scope: WorkspaceScope,
+        entry: Active,
+        attachmentIds: List<String>,
+    ): List<JSONObject> {
+        val store = dev.deepseek.mobile.AttachmentStore(context)
+        val ordered = withContext(Dispatchers.IO) { attachmentIds.map { store.sandboxInput(task, it) } }
+        check(ordered.sumOf { it.second.length() } <= dev.deepseek.mobile.AttachmentStore.MAX_BYTES) {
+            "本轮 Sandbox 附件合计超过 32 MB，未导入"
+        }
+        val output = mutableListOf<JSONObject>()
+        var changed = false
+        val importedDigests = entry.attachmentImportDigests.getOrPut(task.id) { mutableMapOf() }
+        try {
+            for ((attachment, file) in ordered) {
+                check(attachment.sessionId == task.sessionId) { "附件不属于当前会话" }
+                check(file.canonicalFile == file.absoluteFile && file.isFile) { "附件路径无效或包含链接" }
+                val relative = sandboxAttachmentPath(attachment.id, attachment.name)
+                checkFilePermission(task, relative, Capability.WORKSPACE_WRITE, requireAllow = true)
+                val cachedDigest = importedDigests[attachment.id]
+                val (parent, existing) = managedPath(entry.vm, relative, createParents = true)
+                val target = "$parent/${relative.substringAfterLast('/')}"
+                val bytes = if (existing == null || cachedDigest == null) withContext(Dispatchers.IO) {
+                    file.readBytes().also {
+                        check(it.size.toLong() == attachment.size) { "附件读取不完整，未导入" }
+                    }
+                } else null
+                val digest = cachedDigest ?: WorkspaceManager.digest(checkNotNull(bytes))
+                if (existing != null) {
+                    check(existing.optInt("mode").and(61440) == 32768) { "导入目标是链接或非普通文件" }
+                    check(guestDigest(entry, target) == digest) { "导入目标已有不同内容，拒绝覆盖: $relative" }
+                } else {
+                    val temp = "$parent/.dsha-import-${UUID.randomUUID()}.tmp"
+                    changed = true
+                    entry.vm.guestWrite(temp, checkNotNull(bytes))
+                    check(guestDigest(entry, temp) == digest) { "附件临时写入校验失败" }
+                    // Both paths use the validated parent; rename never replaces an existing upload.
+                    checkResult(
+                        entry.vm.execute(
+                            "mv -n -- '${temp.removePrefix("/alpine")}' '${target.removePrefix("/alpine")}'",
+                            root = "/mnt/alpine",
+                        ),
+                        "原子导入附件",
+                    )
+                    check(guestDigest(entry, target) == digest) { "导入目标写入冲突: $relative" }
+                }
+                importedDigests[attachment.id] = digest
+                output += JSONObject().put("id", attachment.id).put("name", attachment.name).put("guestPath", "/workspace/$relative")
+            }
+            if (changed) checkpoint(scope.key, entry)
+        } catch (error: Throwable) {
+            // A retry verifies any already-written files by digest before treating them as complete.
+            if (changed)
+                withContext(NonCancellable) {
+                    entry.vm.close()
+                    active.remove(scope.key)
+                    update(info(scope).copy(phase = "interrupted", detail = "附件导入中断，保留最近的检查点"))
+                }
+            throw error
+        }
+        return output
+    }
+
+    private suspend fun guestDigest(entry: Active, path: String): String {
+        check(path.startsWith("/alpine/workspace/")) { "附件摘要路径无效" }
+        val guestPath = path.removePrefix("/alpine")
+        val result =
+            entry.vm.execute(
+                "sha256sum -- '$guestPath'",
+                root = "/mnt/alpine",
+                timeout = 30,
+                limit = 1024,
+            )
+        checkResult(result, "校验 Sandbox 附件")
+        val digest = result.optString("stdout").trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+        check(digest.matches(Regex("[a-fA-F0-9]{64}"))) { "Sandbox 未返回有效的 SHA-256" }
+        return digest.lowercase()
+    }
+
     private fun checkFilePermission(
         task: PhoneTask,
         path: String,
         capability: Capability,
         requireAllow: Boolean = false,
+        reviewedPath: String? = null,
     ) {
         val permission =
             permissions.evaluate(
                 PermissionContext(
+                    operationId = task.id,
                     sessionId = task.sessionId,
                     projectId = task.projectId,
                     environment = "sandbox",
@@ -1269,6 +1542,7 @@ internal class RuntimeManager(
                 task,
                 "/workspace/$path",
                 if (capability == Capability.WORKSPACE_WRITE) "w" else "r",
+                reviewedPath,
             )
     }
 
@@ -1300,6 +1574,7 @@ internal class RuntimeManager(
         id: String,
         method: String,
         args: JSONObject,
+        reviewedPath: String?,
     ): JSONObject {
         val record = SandboxManager.get(context).requireAccess(id, task)
         val path =
@@ -1309,7 +1584,7 @@ internal class RuntimeManager(
         val capability =
             if (method == "workspace_write") Capability.WORKSPACE_WRITE
             else Capability.WORKSPACE_READ
-        checkFilePermission(task, path, capability)
+        checkFilePermission(task, path, capability, reviewedPath = reviewedPath)
         val entry = managedMachine(record)
         importManagedAttachments(task, record.scope, entry)
         val (parent, node) =
@@ -1371,45 +1646,21 @@ internal class RuntimeManager(
         scope: WorkspaceScope,
         entry: Active,
     ) {
-        if (task.sandboxId != scope.id || task.files.isEmpty() || task.id in entry.imported) return
+        if (task.sandboxId != scope.id || task.id in entry.imported ||
+            (task.files.isEmpty() && task.images.isEmpty())
+        ) return
         val store = dev.deepseek.mobile.AttachmentStore(context)
-        val entries =
+        val inputs =
             withContext(Dispatchers.IO) {
-                task.files
-                    .distinct()
-                    .map { id ->
-                        val attachment = store.get(id)
-                        check(attachment.sessionId == task.sessionId) { "附件不属于当前会话" }
-                        sandboxAttachmentPath(id, attachment.name) to store.file(id)
-                    }
+                store.sandboxInputs(task)
                     .also { list ->
                         check(list.sumOf { it.second.length() } <= 32L * 1024 * 1024) {
                             "本轮 Sandbox 附件合计最多 32 MB"
                         }
                     }
             }
-        var changed = false
-        try {
-            for ((relative, file) in entries) {
-                checkFilePermission(task, relative, Capability.WORKSPACE_WRITE, requireAllow = true)
-                val (parent, existing) = managedPath(entry.vm, relative, createParents = true)
-                if (existing == null) {
-                    val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                    changed = true
-                    entry.vm.guestWrite("$parent/${relative.substringAfterLast('/')}", bytes)
-                }
-            }
-            if (changed) checkpoint(scope.key, entry)
-            entry.imported.add(task.id)
-        } catch (error: Throwable) {
-            if (changed)
-                withContext(NonCancellable) {
-                    entry.vm.close()
-                    active.remove(scope.key)
-                    update(info(scope).copy(phase = "interrupted", detail = "附件导入中断，保留最近的检查点"))
-                }
-            throw error
-        }
+        importSelectedAttachmentsInto(task, scope, entry, inputs.map { it.first.id })
+        entry.imported.add(task.id)
     }
 
     suspend fun close() = lock.withLock {

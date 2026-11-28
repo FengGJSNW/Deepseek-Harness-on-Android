@@ -65,7 +65,7 @@ internal fun BrowserWorkspace(tab: BrowserTab?) {
                             tab.snapshot = ""
                         },
                     ) {
-                        Text(if (tab.userAccess) "锁定" else "访问")
+                        DshaButtonLabel(if (tab.userAccess) "锁定" else "访问")
                     }
                 }
             if (tab.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
@@ -135,7 +135,15 @@ internal fun BrowserWorkspace(tab: BrowserTab?) {
                             fontSize = 11.sp,
                         )
                     }
-                HeaderFade(Modifier.fillMaxWidth().height(18.dp).align(Alignment.TopCenter))
+                val chromeColor = MaterialTheme.colorScheme.surface
+                HeaderFade(
+                    Modifier.fillMaxWidth().height(16.dp).align(Alignment.TopCenter),
+                    chromeColor.copy(alpha = .66f),
+                )
+                FooterFade(
+                    Modifier.fillMaxWidth().height(12.dp).align(Alignment.BottomCenter),
+                    chromeColor.copy(alpha = .42f),
+                )
             }
         }
     }
@@ -184,7 +192,7 @@ private fun UserBrowserAddress(tab: BrowserTab, enabled: Boolean) {
             "输入网址或关键词",
             "前往",
             ::go,
-            modifier = Modifier.weight(1f).height(48.dp),
+            modifier = Modifier.weight(1f).height(52.dp),
             fieldModifier = Modifier.testTag("user-browser-address"),
             enabled = enabled,
             surface = true,

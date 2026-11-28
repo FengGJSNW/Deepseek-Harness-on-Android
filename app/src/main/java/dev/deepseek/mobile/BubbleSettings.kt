@@ -21,25 +21,27 @@ import java.util.UUID
 internal fun BubbleSettings() {
     var editing by remember { mutableStateOf<BubblePhrase?>(null) }
     ExperienceSettings.phrases.forEachIndexed { index, phrase ->
-        Row(Modifier.fillMaxWidth()) {
-            Text(
-                "文案${index + 1}",
-                Modifier.padding(vertical = 15.dp),
-                fontSize = 12.sp,
-                color = WhaleMuted,
-            )
-            Text(
-                phrase.text,
-                Modifier.weight(1f).padding(15.dp).clickable { editing = phrase },
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            SmallIcon(AppIcons.ChevronRight, "文案${index + 1}详情") { editing = phrase }
+        DshaCard(padding = PaddingValues(0.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { editing = phrase }.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("文案${index + 1}", style = PrismTypography.footnote, color = WhaleMuted)
+                    Text(
+                        phrase.text.ifBlank { "添加气泡文案" },
+                        style = PrismTypography.body,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(AppIcons.ChevronRight, null, Modifier.size(18.dp), tint = WhaleMuted)
+            }
         }
     }
-    DshaTextButton(onClick = { editing = BubblePhrase(UUID.randomUUID().toString(), "") }) {
-        Text("添加文案")
+    DshaTonalButton(onClick = { editing = BubblePhrase(UUID.randomUUID().toString(), "") }) {
+        DshaButtonLabel("添加文案")
     }
     val phrase = editing
     if (phrase != null) {
@@ -87,25 +89,14 @@ internal fun BubbleSettings() {
                     }
                 }
             }
-            OutlinedTextField(
-                text,
-                { text = it.take(2000) },
-                label = { Text("文案") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 3,
-                maxLines = 6,
-                shape = ContinuousShape(14.dp),
-                visualTransformation = UprightSymbols.transformation,
-            )
-            OutlinedTextField(
+            DshaInputField("文案", text, { text = it.take(2000) }, lines = 3, maxLines = 6)
+            DshaInputField(
+                "触发条件（留空表示始终可用）",
                 condition,
                 { condition = it.take(300) },
-                label = { Text("触发条件（留空表示始终可用）") },
-                placeholder = { Text("{cost}>=30") },
-                modifier = Modifier.fillMaxWidth(),
+                placeholder = "{cost}>=30",
                 isError = !ExperienceSettings.validCondition(condition),
-                shape = ContinuousShape(14.dp),
-                visualTransformation = UprightSymbols.transformation,
+                code = true,
             )
             Text(
                 "可用变量：{limit} {cost} {tokens} {sessions}。每日花费为已观测 CNY 余额降幅估计；跨日首次查询前的消耗无法计入。",
@@ -126,17 +117,16 @@ internal fun BubbleSettings() {
                 fontSize = 12.sp,
                 modifier = Modifier.padding(vertical = 12.dp),
             )
-            Row(Modifier.fillMaxWidth()) {
-                DshaTextButton(
+            DshaActionRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                DshaTonalButton(
                     onClick = {
                         ExperienceSettings.phrases.removeAll { it.id == phrase.id }
                         ExperienceSettings.save()
                         editing = null
                     },
                 ) {
-                    Text("删除")
+                    DshaButtonLabel("删除")
                 }
-                Spacer(Modifier.weight(1f))
                 DshaButton(
                     enabled = text.isNotBlank() && ExperienceSettings.validCondition(condition),
                     onClick = {
@@ -149,7 +139,7 @@ internal fun BubbleSettings() {
                         editing = null
                     },
                 ) {
-                    Text("保存")
+                    DshaButtonLabel("保存")
                 }
             }
         }

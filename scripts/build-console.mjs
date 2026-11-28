@@ -22,9 +22,10 @@ fs.copyFileSync(
 for (const [pkg, name] of [
   ['xterm', 'xterm'],
   ['addon-fit', 'fit'],
+  ['addon-webgl', 'webgl'],
 ])
   fs.copyFileSync(
     path.join(root, `node_modules/@xterm/${pkg}/LICENSE`),
     path.join(output, name + '-LICENSE.txt'),
   );
-console.log('Packaged local xterm console, fit addon and licenses.');
+console.log('Packaged local xterm console, fit/WebGL addons and licenses.');

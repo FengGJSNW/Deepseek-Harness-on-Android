@@ -1,0 +1,3023 @@
+{
+  "babbage-002": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "chat-latest": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "chatgpt-4o-latest": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [],
+    "responses": true
+  },
+  "chatgpt-image-latest": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "codex-mini-latest": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "computer-use-preview": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 8192,
+    "labels": [
+      "推理"
+    ],
+    "responses": true
+  },
+  "computer-use-preview-2025-03-11": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 8192,
+    "labels": [
+      "推理"
+    ],
+    "responses": true
+  },
+  "davinci-002": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-3.5-turbo": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 16385,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-3.5-turbo-0125": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 16385,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-3.5-turbo-1106": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 16385,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-3.5-turbo-instruct": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 16385,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-4": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 8192,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-4-0125-preview": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-4-0314": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 8192,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-4-0613": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 8192,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-4-1106-vision-preview": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-4-turbo": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-4-turbo-2024-04-09": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-4-turbo-preview": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [],
+    "responses": true
+  },
+  "gpt-4.1": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1047576,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4.1-2025-04-14": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1047576,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4.1-mini": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1047576,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4.1-mini-2025-04-14": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1047576,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4.1-nano": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1047576,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4.1-nano-2025-04-14": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1047576,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4.5-preview": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4.5-preview-2025-02-27": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4o": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4o-2024-05-13": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4o-2024-08-06": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4o-2024-11-20": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4o-audio-preview": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-audio-preview-2024-10-01": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-audio-preview-2024-12-17": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-audio-preview-2025-06-03": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-mini": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4o-mini-2024-07-18": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-4o-mini-audio-preview": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-mini-audio-preview-2024-12-17": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-mini-realtime-preview": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 16000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-mini-realtime-preview-2024-12-17": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 16000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-mini-search-preview": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ]
+  },
+  "gpt-4o-mini-search-preview-2025-03-11": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ]
+  },
+  "gpt-4o-mini-transcribe": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "transcription": true,
+      "vision": false
+    },
+    "context_window": 16000,
+    "labels": [
+      "实时交互",
+      "音频输入"
+    ]
+  },
+  "gpt-4o-mini-transcribe-2025-03-20": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "transcription": true,
+      "vision": false
+    },
+    "context_window": 16000,
+    "labels": [
+      "实时交互",
+      "音频输入"
+    ]
+  },
+  "gpt-4o-mini-transcribe-2025-12-15": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "transcription": true,
+      "vision": false
+    },
+    "context_window": 16000,
+    "labels": [
+      "实时交互",
+      "音频输入"
+    ]
+  },
+  "gpt-4o-mini-tts": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": true,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "音频输出"
+    ]
+  },
+  "gpt-4o-mini-tts-2025-03-20": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": true,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "音频输出"
+    ]
+  },
+  "gpt-4o-mini-tts-2025-12-15": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": true,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "音频输出"
+    ]
+  },
+  "gpt-4o-realtime-preview": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 32000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-realtime-preview-2024-10-01": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 32000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-realtime-preview-2024-12-17": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 32000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-realtime-preview-2025-06-03": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 32000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-4o-search-preview": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ]
+  },
+  "gpt-4o-search-preview-2025-03-11": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ]
+  },
+  "gpt-4o-transcribe": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "transcription": true,
+      "vision": false
+    },
+    "context_window": 16000,
+    "labels": [
+      "实时交互",
+      "音频输入"
+    ]
+  },
+  "gpt-4o-transcribe-diarize": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "transcription": true,
+      "vision": false
+    },
+    "context_window": 16000,
+    "labels": [
+      "音频输入"
+    ]
+  },
+  "gpt-5": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5-2025-08-07": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5-chat-latest": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5-codex": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5-mini": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5-mini-2025-08-07": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5-nano": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5-nano-2025-08-07": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5-pro": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5-pro-2025-10-06": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.1": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.1-2025-11-13": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.1-chat-latest": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.1-codex": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.1-codex-max": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.1-codex-mini": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.2": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.2-2025-12-11": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.2-chat-latest": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.2-codex": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.2-pro": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理"
+    ],
+    "responses": true
+  },
+  "gpt-5.2-pro-2025-12-11": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理"
+    ],
+    "responses": true
+  },
+  "gpt-5.3-chat-latest": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.3-codex": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.4": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.4-2026-03-05": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.4-mini": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.4-mini-2026-03-17": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.4-nano": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.4-nano-2026-03-17": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.4-pro": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理"
+    ],
+    "responses": true
+  },
+  "gpt-5.4-pro-2026-03-05": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理"
+    ],
+    "responses": true
+  },
+  "gpt-5.5": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.5-2026-04-23": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.5-pro": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.5-pro-2026-04-23": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.6-cyber": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.6-luna": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.6-sol": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-5.6-terra": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-6-astra": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-6-cyber": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-6-luna": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-6-sol": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-6.1-sol": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-6.1-terra": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "effort": {
+      "supported_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-6.2-astra": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-6.2-sol": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-audio": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-audio-1.5": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-audio-2025-08-28": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-audio-mini": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-audio-mini-2025-10-06": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-audio-mini-2025-12-15": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-daybreak-blue-latest": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 1050000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-daybreak-red-latest": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 400000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-image-1": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": true
+    },
+    "labels": [],
+    "responses": true
+  },
+  "gpt-image-1-mini": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-image-1.5": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-image-1.5-2025-12-16": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-image-2": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-image-2-2026-04-21": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-image-2.5-flare": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-image-2.5-flare-2026-09-08": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-image-2.5-sunburst": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-image-2.5-sunburst-2026-09-08": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-image-2.6-flare": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-image-2.6-sunburst": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": true,
+      "moderation": false,
+      "speech": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "gpt-live-1": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "实时交互",
+      "结构化输出",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-live-1.1": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-live-transcribe": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "实时转写",
+      "音频输入"
+    ]
+  },
+  "gpt-oss-120b": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 131072,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-oss-20b": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 131072,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "gpt-realtime": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 32000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-realtime-1.5": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 32000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-realtime-2": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "实时交互",
+      "推理",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-realtime-2.1": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "实时交互",
+      "推理",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-realtime-2.1-mini": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "实时交互",
+      "推理",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-realtime-2025-08-28": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 32000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-realtime-mini": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 32000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-realtime-mini-2025-10-06": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 32000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-realtime-mini-2025-12-15": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 32000,
+    "labels": [
+      "实时交互",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-realtime-translate": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 16000,
+    "labels": [
+      "实时翻译",
+      "音频输入",
+      "音频输出"
+    ]
+  },
+  "gpt-realtime-whisper": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 16000,
+    "labels": [
+      "实时转写",
+      "音频输入"
+    ]
+  },
+  "gpt-transcribe": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": true,
+      "vision": false
+    },
+    "labels": [
+      "实时转写",
+      "音频输入"
+    ]
+  },
+  "o1": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o1-2024-12-17": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o1-mini": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "推理"
+    ]
+  },
+  "o1-mini-2024-09-12": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "推理"
+    ]
+  },
+  "o1-preview": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "o1-preview-2024-09-12": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 128000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "o1-pro": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o1-pro-2025-03-19": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o3": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o3-2025-04-16": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o3-deep-research": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理"
+    ],
+    "responses": true
+  },
+  "o3-deep-research-2025-06-26": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理"
+    ],
+    "responses": true
+  },
+  "o3-mini": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 200000,
+    "effort": {
+      "supported_levels": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o3-mini-2025-01-31": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": false
+    },
+    "context_window": 200000,
+    "effort": {
+      "supported_levels": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o3-pro": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o3-pro-2025-06-10": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o4-mini": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o4-mini-2025-04-16": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": true,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ],
+    "responses": true
+  },
+  "o4-mini-deep-research": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理"
+    ],
+    "responses": true
+  },
+  "o4-mini-deep-research-2025-06-26": {
+    "capabilities": {
+      "chat": true,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理"
+    ],
+    "responses": true
+  },
+  "omni-moderation-2024-09-26": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": true,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "omni-moderation-latest": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": true,
+      "speech": false,
+      "tool_calling": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "text-embedding-3-large": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "向量嵌入"
+    ]
+  },
+  "text-embedding-3-small": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "向量嵌入"
+    ]
+  },
+  "text-embedding-ada-002": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "向量嵌入"
+    ]
+  },
+  "text-moderation-007": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": true,
+      "speech": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "text-moderation-latest": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": true,
+      "speech": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "text-moderation-stable": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": true,
+      "speech": false,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": []
+  },
+  "tts-1": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": true,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "音频输出"
+    ]
+  },
+  "tts-1-hd": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": true,
+      "transcription": false,
+      "vision": false
+    },
+    "labels": [
+      "音频输出"
+    ]
+  },
+  "whisper-1": {
+    "capabilities": {
+      "chat": false,
+      "image_generation": false,
+      "moderation": false,
+      "speech": false,
+      "transcription": true,
+      "vision": false
+    },
+    "labels": [
+      "音频输入"
+    ]
+  }
+}

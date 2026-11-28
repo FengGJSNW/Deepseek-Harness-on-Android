@@ -31,7 +31,21 @@ internal fun PrismSearchField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     Box(modifier.clip(ContinuousShape(26.dp))) {
-        if (surface) LiquidGlass(Modifier.matchParentSize(), corner = 26f)
+        if (surface)
+            BoxWithConstraints(Modifier.matchParentSize()) {
+                val face =
+                    androidx.compose.ui.geometry.Rect(0f, 0f, maxWidth.value, maxHeight.value)
+                PrismGlassPane(
+                    Modifier.fillMaxSize(),
+                    face,
+                    face.height / 2f,
+                    null,
+                    0f,
+                    1f,
+                    2.dp,
+                    GlassFinish.Regular,
+                )
+            }
         Row(
             Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha },
             verticalAlignment = Alignment.CenterVertically,

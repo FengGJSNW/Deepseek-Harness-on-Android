@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "name": "dsha-documents",
+      "description": "创建、修改或审阅 Word/DOCX 文档；保留模板与结构，检查内容及分页，按实际能力验证交付。"
+    },
+    {
+      "name": "dsha-spreadsheets",
+      "description": "读取、分析或修改 XLSX/CSV 表格；保留公式与数据来源，核对计算、类型和导出格式。"
+    },
+    {
+      "name": "dsha-pdf",
+      "description": "读取、生成或检查 PDF 文件；区分文本、扫描页与表单，核对页面和字体，并说明未验证内容。"
+    },
+    {
+      "name": "dsha-presentations",
+      "description": "创建、编辑或审阅演示文稿；保留模板与可编辑结构，核对内容层次、幻灯片布局及输出能力。"
+    },
+    {
+      "name": "dsha-file-preview",
+      "description": "交付和预览 HTML、Markdown、代码等文件产物；发布真实文件、处理相对资源并检查移动端可读性。"
+    },
+    {
+      "name": "dsha-code-review",
+      "description": "审查代码变更、诊断 Bug 和性能问题；建立复现证据，检查边界与取消，并在授权后最小修复。"
+    }
+  ]
+}

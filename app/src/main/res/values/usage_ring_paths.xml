@@ -1,0 +1,5 @@
+<resources>
+    <!-- SVG viewBox 0 0 100 100, clockwise circles starting at 12 o'clock. -->
+    <string name="context_ring_path" translatable="false">M50,6.6a43.4,43.4 0,1 1,0 86.8a43.4,43.4 0,1 1,0 -86.8Z</string>
+    <string name="cache_ring_path" translatable="false">M50,19.5a30.5,30.5 0,1 1,0 61a30.5,30.5 0,1 1,0 -61Z</string>
+</resources>

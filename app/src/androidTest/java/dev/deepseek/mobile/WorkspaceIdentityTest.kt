@@ -97,12 +97,17 @@ class WorkspaceIdentityTest {
             ui.onNodeWithTag("workspace-tabs").assertIsDisplayed()
             ui.runOnIdle { assertEquals(opened, WorkspaceState.tabs.toList()) }
             ui.onNodeWithContentDescription("工作区工具").performClick()
-            ui.onNodeWithText("内置浏览器").performClick()
+            ui.onNodeWithText("内置浏览器").performScrollTo().assertIsDisplayed().performClick()
             ui.onNodeWithTag("user-browser-address").assertIsDisplayed()
             ui.runOnUiThread { assertNull(browser.view.parent) }
             ui.onNodeWithContentDescription("工作区工具").performClick()
-            ui.onNodeWithText("测试网页").performClick()
-            ui.onNodeWithTag("workspace-browser").assertIsDisplayed()
+            ui.onNode(hasText(browser.title) and hasText(browser.url) and hasClickAction())
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+            ui.runOnIdle { assertEquals(WorkspaceTab.Web(browser.id), WorkspaceState.selected) }
+            ui.onNode(hasText(browser.url) and hasAnyAncestor(hasTestTag("workspace-browser")))
+                .assertIsDisplayed()
             ui.onNodeWithText("不可操作").assertIsDisplayed()
             ui.onNodeWithText("访问").performClick()
             ui.onNodeWithText("不可操作").assertDoesNotExist()

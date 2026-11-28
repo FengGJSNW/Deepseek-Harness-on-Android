@@ -164,6 +164,17 @@ class WorkflowTest {
     }
 
     @Test
+    fun missingSafWorkspaceHasActionableErrorAndExistingGrantIsPreserved() {
+        val error =
+            assertThrows(IllegalArgumentException::class.java) {
+                WorkspaceText.requireSafWorkspaceUri("")
+            }
+        assertTrue(error.message!!.contains("选择并授权一个文件夹"))
+        val uri = "content://com.android.externalstorage.documents/tree/primary%3AProject"
+        assertEquals(uri, WorkspaceText.requireSafWorkspaceUri(uri))
+    }
+
+    @Test
     fun unfinishedVerificationSurvivesRestartWithoutClaimingSuccess() {
         val pending = VerificationRecord("单元测试", "", "test", "running", null, "", 100)
         val restored = VerificationRecord.parse(pending.json()).recovered()

@@ -113,7 +113,7 @@ class EffortRailTest {
     }
 
     @Test
-    fun highestEffortRendersAndChildHeaderHasOnlyBackAction() {
+    fun highestEffortRendersWithoutAFixedChildPicker() {
         ui.waitUntil(30000) { AssistantState.ready }
         ui.runOnUiThread {
             resetTransientUiForTest()
@@ -129,12 +129,8 @@ class EffortRailTest {
         ui.mainClock.autoAdvance = false
         ui.mainClock.advanceTimeBy(2500)
         TestSnapshots.capture(ui, "effort-source-ultra")
-        ui.onNodeWithContentDescription("子智能体模型与强度").performClick()
-        ui.mainClock.advanceTimeBy(700)
-        ui.onNodeWithContentDescription("返回主智能体设置").assertIsDisplayed()
-        ui.onNodeWithContentDescription("子智能体设置").assertDoesNotExist()
-        ui.onNodeWithTag("child-effort-title").assertTextEquals("Max")
-        TestSnapshots.capture(ui, "effort-source-child")
+        ui.onNodeWithContentDescription("子智能体模型与强度").assertDoesNotExist()
+        ui.onNodeWithTag("effort-title").assertTextEquals("Ultra")
         ui.mainClock.autoAdvance = true
     }
 

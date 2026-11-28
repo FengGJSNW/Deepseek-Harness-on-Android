@@ -175,8 +175,6 @@ abstract class GomobileBind : DefaultTask() {
         execOperations.exec {
             workingDir(moduleDirectory)
             environment("PATH", path)
-            // Keep local Go module paths out of release binaries.
-            environment("GOFLAGS", (System.getenv("GOFLAGS").orEmpty() + " -trimpath").trim())
             environment("ANDROID_HOME", sdkDirectory.get().asFile.path)
             environment("ANDROID_NDK_HOME", ndkHome.path)
             commandLine(

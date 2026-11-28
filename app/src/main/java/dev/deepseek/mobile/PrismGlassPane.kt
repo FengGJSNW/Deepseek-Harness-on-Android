@@ -45,7 +45,8 @@ internal fun PrismGlassPane(
     Box(
         modifier.graphicsLayer {
             shape = contour
-            clip = true
+            // LiquidGlass clips its own fill; keep the outer hairline outside that clip.
+            clip = false
             alpha = opacity
             shadowElevation = elevation.toPx()
             ambientShadowColor = Color(0x150F172A)

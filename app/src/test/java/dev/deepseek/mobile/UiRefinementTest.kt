@@ -9,6 +9,48 @@ import org.junit.Test
 
 class UiRefinementTest {
     @Test
+    fun dashboardKeepsTurnBaselineAndSeparatesBackgroundUsage() {
+        val old = ConversationUsage.from(JSONObject("""{"total":10,"requests":1,"prompt":4}"""))
+        val current =
+            old.startTurn("next")
+                .record(
+                    JSONObject(
+                        """{"prompt_tokens":9,"completion_tokens":3,"context_budget":100}""",
+                    ),
+                    "main",
+                    day = "2026-11-19",
+                )
+        val withChild =
+            current.record(
+                JSONObject("""{"total_tokens":8,"prompt_tokens":7}"""),
+                "child",
+                "子 Agent",
+                "next",
+                "2026-11-19",
+            )
+        val latest =
+            withChild
+                .copy(compacted = true)
+                .record(
+                    JSONObject("""{"total_tokens":2}"""),
+                    "title",
+                    "会话标题",
+                    "previous",
+                    "2026-11-20",
+                )
+        assertEquals(32L, latest.total)
+        assertEquals(4L, latest.requests)
+        assertEquals(20L, latest.turnTokens)
+        assertEquals(4L, latest.baseline)
+        assertEquals(9L, latest.prompt)
+        assertEquals(3, latest.history.size)
+        assertEquals(latest, ConversationUsage.from(latest.json()))
+        assertFalse(latest.startTurn("again").compacted)
+        assertEquals(9L, latest.startTurn("again").baseline)
+        assertTrue(old.history.isEmpty())
+    }
+
+    @Test
     fun sliderRejectsTapsScrollsAndTrackGrabs() {
         assertFalse(SliderIntent(50f, 20f, 8f, true).move(52f, 23f))
         assertFalse(SliderIntent(50f, 20f, 8f, false).move(150f, 20f))

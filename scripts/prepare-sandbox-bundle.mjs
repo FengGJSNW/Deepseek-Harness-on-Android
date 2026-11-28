@@ -12,7 +12,7 @@ import { V86 } from 'v86';
 if (!process.execArgv.includes('--liftoff-only')) {
   const child = spawnSync(
     process.execPath,
-    ['--liftoff-only', '--max-old-space-size=2048', import.meta.filename],
+    ['--liftoff-only', '--max-old-space-size=2048', import.meta.filename, ...process.argv.slice(2)],
     {
       stdio: 'inherit',
       env: process.env,
@@ -22,16 +22,60 @@ if (!process.execArgv.includes('--liftoff-only')) {
   process.exit(child.status ?? 1);
 }
 const root = path.resolve(import.meta.dirname, '..');
-const target = path.join(root, '.tmp/sandbox-bundle/runtime-bundle');
+const liteOnly = process.argv.includes('--lite-only');
+const toolImageIndex = process.argv.indexOf('--tool-image');
+const toolImage = toolImageIndex < 0 ? null : process.argv[toolImageIndex + 1];
+if (liteOnly && (!toolImage || toolImage.startsWith('--'))) {
+  throw new Error('Lite builds require --tool-image pointing to the catalog-matched DSHA Tool ZIP');
+}
+if (!liteOnly && toolImage) throw new Error('--tool-image is only supported with --lite-only');
+const toolCatalog = JSON.parse(
+  fs.readFileSync(path.join(root, 'app/src/main/assets/runtime-images.json')),
+).packages.tools.files;
+const indexSpecs = ['main', 'community'].map(
+  (repo) => toolCatalog[`tools-${repo}-APKINDEX.tar.gz`],
+);
+
+const target = process.env.DSHA_SANDBOX_BUNDLE_DIR
+  ? path.resolve(process.env.DSHA_SANDBOX_BUNDLE_DIR)
+  : path.join(
+      root,
+      liteOnly ? '.tmp/sandbox-lite-bundle/runtime-bundle' : '.tmp/sandbox-bundle/runtime-bundle',
+    );
 const hash = (data) => createHash('sha256').update(data).digest('hex');
 const recipe = hash(
   JSON.stringify({
+    mode: liteOnly ? 'lite' : 'full',
+    toolIndexes: liteOnly ? indexSpecs : null,
     builder: hash(fs.readFileSync(import.meta.filename)),
     worker: hash(fs.readFileSync(path.join(root, 'web/linux-worker.js'))),
     helper: hash(fs.readFileSync(path.join(root, 'app/src/main/assets/linux/dsha-guest'))),
     engine: JSON.parse(fs.readFileSync(path.join(root, 'node_modules/v86/package.json'))).version,
   }),
 );
+let publishedIndexes;
+if (liteOnly) {
+  const extract = spawnSync(
+    'python',
+    [
+      '-c',
+      `import base64,json,sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+ print(json.dumps([base64.b64encode(z.read('tools-'+r+'-APKINDEX.tar.gz')).decode() for r in ('main','community')]))`,
+      toolImage,
+    ],
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (extract.status !== 0) throw new Error(`Cannot read Tool ZIP indexes: ${extract.stderr}`);
+  publishedIndexes = JSON.parse(extract.stdout).map((v) => Buffer.from(v, 'base64'));
+  for (let i = 0; i < 2; i++) {
+    if (
+      publishedIndexes[i].length !== indexSpecs[i].bytes ||
+      hash(publishedIndexes[i]) !== indexSpecs[i].sha256
+    )
+      throw new Error('Tool ZIP index does not match the trusted APK catalog');
+  }
+}
 const specs = [
   [
     'kernel.bin',
@@ -72,6 +116,7 @@ if (fs.existsSync(manifestFile)) {
   if (
     previous.recipe === recipe &&
     previous.files?.['tools/main/x86/APKINDEX.tar.gz'] &&
+    previous.files?.['base/main/x86/APKINDEX.tar.gz'] &&
     Object.entries(previous.files).every(([name, spec]) => {
       const file = path.join(target, name);
       return (
@@ -85,6 +130,10 @@ if (fs.existsSync(manifestFile)) {
     process.exit(0);
   }
 }
+if (process.env.DSHA_SANDBOX_BUNDLE_DIR && fs.readdirSync(target).length)
+  throw new Error(
+    `Bundle staging directory is not empty: ${target}. Choose a new DSHA_SANDBOX_BUNDLE_DIR.`,
+  );
 const files = {};
 const sources = [];
 function save(name, bytes, source) {
@@ -247,10 +296,10 @@ try {
     false,
   );
   const repository = '/var/cache/dsha-repo';
-  for (const repo of ['main', 'community']) {
+  for (const [index, repo] of ['main', 'community'].entries()) {
     const relative = `${repo}/x86/APKINDEX.tar.gz`;
     const url = `https://dl-cdn.alpinelinux.org/alpine/v3.24/${relative}`;
-    const bytes = await download(url);
+    const bytes = liteOnly ? publishedIndexes[index] : await download(url);
     save('tools/' + relative, bytes, url);
     sources.push({ url, bytes: bytes.length, sha256: hash(bytes) });
     await write(`/alpine${repository}/${relative}`, bytes);
@@ -260,8 +309,21 @@ try {
     Buffer.from(`${repository}/main\n${repository}/community\n`),
   );
   const options = `--no-network --repositories-file ${repository}/repositories`;
+  // Resolve the Lite closure first against the pristine pinned rootfs.
+  for (const repo of ['main', 'community']) {
+    const relative = `${repo}/x86/APKINDEX.tar.gz`;
+    save(
+      'base/' + relative,
+      fs.readFileSync(path.join(target, 'tools', relative)),
+      `https://dl-cdn.alpinelinux.org/alpine/v3.24/${relative}`,
+    );
+  }
+  const baseGroup = 'vim nano less jq ripgrep file ncurses-terminfo-base';
   const defaultGroups = ['bash git mc openssh-client curl', 'python3 py3-pip', 'nodejs npm'];
-  for (const group of [...defaultGroups, 'build-base cmake', 'rust cargo', 'lua5.4']) {
+  const groups = liteOnly
+    ? [baseGroup]
+    : [baseGroup, ...defaultGroups, 'build-base cmake', 'rust cargo', 'lua5.4'];
+  for (const group of groups) {
     console.log('Resolving signed packages for ' + group);
     const plan = await execute(`apk ${options} fetch --recursive --url --simulate ${group}`);
     const paths = [
@@ -274,25 +336,31 @@ try {
       ),
     ];
     if (!paths.length || paths.length > 128) throw new Error('Invalid signed package plan');
-    const needsInstallation = defaultGroups.includes(group);
+    const needsInstallation = group === baseGroup || defaultGroups.includes(group);
     for (const relative of paths) {
       const url = `https://dl-cdn.alpinelinux.org/alpine/v3.24/${relative}`;
-      const name = 'tools/' + relative;
+      const name = (group === baseGroup ? 'base/' : 'tools/') + relative;
       if (!files[name]) save(name, await download(url, 128 * 1024 ** 2), url);
-      if (needsInstallation) {
+      if (needsInstallation)
         await write(`/alpine${repository}/${relative}`, fs.readFileSync(path.join(target, name)));
-      }
     }
     if (needsInstallation) {
-      console.log(`Installing and verifying ${group}`);
       await execute(`apk ${options} add ${group}`);
+      if (group === baseGroup)
+        await execute(
+          'set -e; vim --version >/dev/null; nano --version >/dev/null; less --version >/dev/null; jq --version >/dev/null; rg --version >/dev/null; file --version >/dev/null; test -f /etc/terminfo/x/xterm-256color',
+        );
       await execute(`rm -f ${repository}/main/x86/*.apk ${repository}/community/x86/*.apk`);
     }
   }
-  const probes = await execute(
-    "set -e; git --version; ssh -V; mc --version; python3 -c 'print(42)'; node -e 'console.log(42)'; npm --version",
+  const probes = liteOnly
+    ? 'Lite tools and terminfo verified'
+    : await execute(
+        "set -e; git --version; ssh -V; mc --version; python3 -c 'print(42)'; node -e 'console.log(42)'; npm --version",
+      );
+  console.log(
+    `${liteOnly ? 'Lite' : 'Default'} tool probes passed; exporting the signed package collection`,
   );
-  console.log('Default tool probes passed; exporting the signed package collection');
   fs.writeFileSync(
     manifestFile + '.part',
     JSON.stringify(

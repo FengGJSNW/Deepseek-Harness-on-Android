@@ -13,6 +13,22 @@ import org.junit.Test
 
 class HarnessCoreTest {
     @Test
+    fun terminalPermissionEvaluatesTheWholeMultilineCommand() = fixture { context ->
+        val manager = PermissionManager(context)
+        val policy = PermissionContext(sessionId = UUID.randomUUID().toString())
+        val command = "echo start\n#" + "x".repeat(6000) + "\necho finished"
+        val rule = PermissionRule(
+            scope = PermissionScope.GLOBAL,
+            capability = Capability.SANDBOX_EXEC,
+            resource = "*echo finished",
+            effect = PermissionEffect.DENY,
+        )
+        manager.saveFromUser(JSONArray(listOf(rule.json())).toString())
+        assertEquals(PermissionEffect.DENY, manager.evaluate(policy, Capability.SANDBOX_EXEC, command).effect)
+        assertTrue(runCatching { manager.evaluate(policy, Capability.WORKSPACE_READ, command) }.isFailure)
+    }
+
+    @Test
     fun broadAskCannotBeClearedByAnAllowForOnlyOnePath() = fixture { context ->
         val manager = PermissionManager(context)
         val policy = PermissionContext(sessionId = UUID.randomUUID().toString())
@@ -88,7 +104,7 @@ class HarnessCoreTest {
     }
 
     @Test
-    fun interruptedApprovalsStayInterruptedAndMemoryReloadsAfterCompaction() = fixture { context ->
+    fun interruptedApprovalsStayInterruptedAndMemoryReloadsBeforeAndAfterCompaction() = fixture { context ->
         val task =
             PhoneTask(
                 sessionId = UUID.randomUUID().toString(),
@@ -109,7 +125,8 @@ class HarnessCoreTest {
         val original = memory.read("global", "")
         val first = manager.startup(task).getJSONObject("global").getString("sha256")
         val saved = memory.write("global", "", "long term fact", original.sha256)
-        assertEquals(first, manager.startup(task).getJSONObject("global").getString("sha256"))
+        assertNotEquals(first, saved.sha256)
+        assertEquals(saved.sha256, manager.startup(task).getJSONObject("global").getString("sha256"))
         assertEquals(
             saved.sha256,
             manager

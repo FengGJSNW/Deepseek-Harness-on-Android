@@ -28,7 +28,7 @@ internal object TestSnapshots {
         return null
     }
 
-    private fun copy(
+    internal fun copy(
         ui: AndroidComposeTestRule<ActivityScenarioRule<MainActivity>, MainActivity>,
         window: Window,
     ): Bitmap {
@@ -55,8 +55,8 @@ internal object TestSnapshots {
     }
 
     @androidx.annotation.RequiresApi(34)
-    private fun copyPopup(
-        ui: AndroidComposeTestRule<ActivityScenarioRule<MainActivity>, MainActivity>,
+    internal fun <A : androidx.activity.ComponentActivity> copyPopup(
+        ui: AndroidComposeTestRule<ActivityScenarioRule<A>, A>,
         view: View,
     ): Bitmap {
         val done = CountDownLatch(1)
@@ -66,7 +66,7 @@ internal object TestSnapshots {
             bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             PixelCopy.request(
                 PixelCopy.Request.Builder.ofWindow(view).setDestinationBitmap(bitmap).build(),
-                ui.activity.mainExecutor,
+                checkNotNull(MainActivity.current).mainExecutor,
             ) { result ->
                 status = result.status
                 done.countDown()
@@ -84,7 +84,7 @@ internal object TestSnapshots {
     ) {
         ui.waitForIdle()
         Thread.sleep(150)
-        val main = ui.activity.window
+        val main = checkNotNull(MainActivity.current).window
         var origin = IntArray(2)
         var layers = emptyList<Layer>()
         ui.runOnUiThread {
@@ -104,10 +104,12 @@ internal object TestSnapshots {
         }
         val image = copy(ui, main)
         if (name == "086-project-submenu-settled" || name == "086-session-peel-112ms") {
-            File(ui.activity.filesDir, "v060-$name-main.png").outputStream().use {
-                image.compress(Bitmap.CompressFormat.PNG, 100, it)
-            }
-            File(ui.activity.filesDir, "v060-$name-windows.txt")
+            File(checkNotNull(MainActivity.current).filesDir, "v060-$name-main.png")
+                .outputStream()
+                .use {
+                    image.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            File(checkNotNull(MainActivity.current).filesDir, "v060-$name-windows.txt")
                 .writeText(
                     layers.joinToString("\n") {
                         "${it.x},${it.y} ${it.view.width}x${it.view.height}"
@@ -120,10 +122,13 @@ internal object TestSnapshots {
             if (window != null) {
                 val bitmap = copy(ui, window)
                 if (name == "v072-center-shadow") {
-                    File(ui.activity.filesDir, "v060-v072-center-shadow-window.png")
+                    File(
+                            checkNotNull(MainActivity.current).filesDir,
+                            "v060-v072-center-shadow-window.png",
+                        )
                         .outputStream()
                         .use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                    File(ui.activity.filesDir, "v072-window-metrics.json")
+                    File(checkNotNull(MainActivity.current).filesDir, "v072-window-metrics.json")
                         .writeText(
                             org.json
                                 .JSONObject()
@@ -157,7 +162,7 @@ internal object TestSnapshots {
                     canvas.restore()
                 }
         }
-        File(ui.activity.filesDir, "v060-$name.png").outputStream().use {
+        File(checkNotNull(MainActivity.current).filesDir, "v060-$name.png").outputStream().use {
             image.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
         image.recycle()

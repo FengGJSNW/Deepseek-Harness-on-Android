@@ -245,10 +245,16 @@ internal class SandboxDisks private constructor(private val context: Context) {
                                     ),
                             )
                         32768 -> {
-                            require(item.getLong("size") <= MAX_FILE)
-                            bytes += item.getLong("size")
-                            require(bytes <= disk.capacity) { "磁盘超出容量，请清理后重试；旧检查点仍保留" }
+                            val declaredSize = item.getLong("size")
+                            require(declaredSize in 0..MAX_FILE.toLong())
+                            require(bytes + declaredSize <= disk.capacity) {
+                                "磁盘超出容量，请清理后重试；旧检查点仍保留"
+                            }
                             val data = vm.guestRead("/disks/${disk.id}/$path", MAX_FILE)
+                            // A background guest process can resize the file after listing it.
+                            // Charge the bytes that will actually be committed, not the stale stat.
+                            bytes += data.size
+                            require(bytes <= disk.capacity) { "磁盘超出容量，请清理后重试；旧检查点仍保留" }
                             val hash = digest(data)
                             withContext(Dispatchers.IO) {
                                 val blob = File(directory(disk.id), hash)

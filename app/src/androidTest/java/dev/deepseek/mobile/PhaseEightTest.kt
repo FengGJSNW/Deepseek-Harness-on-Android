@@ -31,30 +31,12 @@ class PhaseEightTest {
     }
 
     @Test
-    fun compactParentAndChildSettingsKeepIndependentConfiguration() {
+    fun ultraPanelKeepsMainModelAndHasNoFixedChildPicker() {
         ready()
         ui.onNodeWithContentDescription("模型与思考设置").performClick()
-        ui.onNodeWithTag("reasoning-slider").performSemanticsAction(SemanticsActions.SetProgress) {
-            it(3f)
-        }
+        ui.onNodeWithTag("reasoning-slider").performSemanticsAction(SemanticsActions.SetProgress) { it(3f) }
         ui.onNodeWithTag("effort-title").assertTextEquals("Ultra")
-        ui.onNodeWithContentDescription("子智能体模型与强度").performClick()
-        ui.onNodeWithTag("child-model-panel").assertIsDisplayed()
-        ui.onNodeWithContentDescription("选择子智能体模型").performClick()
-        ui.onNodeWithText("DeepSeek Pro").performClick()
-        ui.onNodeWithTag("reasoning-slider").performSemanticsAction(SemanticsActions.SetProgress) {
-            it(1f)
-        }
-        ui.onNodeWithTag("child-effort-title").assertTextEquals("High")
-        TestSnapshots.capture(ui, "v071-child-model")
-        ui.onNodeWithContentDescription("返回主智能体设置").performClick()
-        ui.onNodeWithTag("effort-title").assertTextEquals("Ultra")
-        ui.runOnUiThread {
-            assertEquals("deepseek-flash", AssistantState.current.model)
-            assertEquals("deepseek-v4-pro", AssistantState.current.childModel)
-            assertEquals("high", AssistantState.current.childEffort)
-            assertEquals("high", normalizeEffort("medium"))
-        }
+        ui.onNodeWithContentDescription("子智能体模型与强度").assertDoesNotExist()
         TestSnapshots.capture(ui, "v071-model")
     }
 

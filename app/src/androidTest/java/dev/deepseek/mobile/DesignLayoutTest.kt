@@ -79,6 +79,7 @@ class DesignLayoutTest {
                     .boundsInRoot
             assertFalse("The pet must not cover an approval button", approve.overlaps(pet))
             screen("v033-approval-layout")
+            ui.revealComposerTool("toolbar-Paperclip")
             val glyphs =
                 listOf(
                     "toolbar-Paperclip",
@@ -105,9 +106,9 @@ class DesignLayoutTest {
                 listOf(0, 1, 2).forEach {
                     assertEquals(bounds[0].center.y, bounds[it].center.y, alignmentTolerance)
                 }
-                assertEquals(bounds[1].center.y, model.boundsInRoot.center.y, alignmentTolerance)
+                assertTrue(bounds[1].bottom < model.boundsInRoot.top)
                 assertEquals(
-                    bounds[0].center.y,
+                    model.boundsInRoot.center.y,
                     sendTarget.boundsInRoot.center.y,
                     alignmentTolerance,
                 )

@@ -93,13 +93,13 @@ internal fun MihomoDashboard(
                     Modifier.size(19.dp),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(if (busy) "请稍候" else if (state.running) "停止" else "启动")
+                DshaButtonLabel(if (busy) "请稍候" else if (state.running) "停止" else "启动")
             }
         }
         DshaButton(onProfiles, style = DshaButtonStyle.Tonal, modifier = Modifier.fillMaxWidth()) {
             Icon(AppIcons.Description, null, Modifier.size(17.dp))
             Spacer(Modifier.width(8.dp))
-            Text(if (profile == null) "导入订阅或 YAML" else "管理配置")
+            DshaButtonLabel(if (profile == null) "导入订阅或 YAML" else "管理配置")
         }
     }
     DshaCard {
@@ -130,7 +130,7 @@ internal fun MihomoDashboard(
             enabled = state.running,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (connections == null) "查看连接" else "$connections 个活动连接")
+            DshaButtonLabel(if (connections == null) "查看连接" else "$connections 个活动连接")
             Spacer(Modifier.weight(1f))
             Icon(AppIcons.ChevronRight, null, Modifier.size(16.dp))
         }

@@ -40,6 +40,7 @@ internal object DshaFonts {
         val result =
             withContext(Dispatchers.IO) {
                 runCatching {
+                    ImportedReadingFont.restore(context)
                     listOf(
                             Triple("sans", "source_sans.ttf", "source_sans_italic.ttf"),
                             Triple("serif", "source_serif.ttf", "source_serif_italic.ttf"),
@@ -109,6 +110,10 @@ internal object DshaFonts {
                 if (weight == 400 && !italic) it else Typeface.create(it, weight, italic)
             }
         if (preset == FontPreset.OTHER) {
+            if (role != FontRole.CODE && FontSettings.otherFamily == ImportedReadingFont.FAMILY)
+                ImportedReadingFont.face?.let {
+                    return it
+                }
             if (role != FontRole.CODE)
                 SystemFontCatalog.typeface(FontSettings.otherFamily)?.let {
                     return it

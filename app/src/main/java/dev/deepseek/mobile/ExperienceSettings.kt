@@ -21,6 +21,7 @@ internal data class BubblePhrase(
 
 internal object ExperienceSettings {
     var reasoningMode by mutableStateOf("island")
+    var hiddenModels by mutableStateOf<Set<String>>(emptySet())
     var browserMode by mutableStateOf(BrowserProvider.LOCAL)
     var browserEnabled: Boolean
         get() = browserMode != BrowserProvider.BLOCKED
@@ -35,8 +36,10 @@ internal object ExperienceSettings {
     var lineSpacing by mutableFloatStateOf(1.4f)
     var taskNavigation by mutableStateOf(true)
     var hapticsEnabled by mutableStateOf(true)
-    var liquidGlassEnabled by mutableStateOf(false)
+    var liquidGlassEnabled by mutableStateOf(true)
     var glassTransparency by mutableFloatStateOf(.45f)
+    var glassHighlight by mutableFloatStateOf(.55f)
+    var gaussianGlassBlur by mutableFloatStateOf(16f)
     var liquidGlassBlur by mutableFloatStateOf(0f)
     var petMotion by mutableStateOf(PetMotionSettings())
     var keepTasksAwake by mutableStateOf(true)
@@ -49,6 +52,7 @@ internal object ExperienceSettings {
         context = ctx.applicationContext
         val p = ctx.getSharedPreferences("experience-v1", Context.MODE_PRIVATE)
         reasoningMode = p.getString("reasoning", "island") ?: "island"
+        hiddenModels = p.getStringSet("hiddenModels", emptySet()).orEmpty().toSet()
         browserMode =
             BrowserProvider.parse(
                 p.getString(
@@ -63,7 +67,9 @@ internal object ExperienceSettings {
         lineSpacing = p.getFloat("lineSpacing", 1.4f).coerceIn(1.2f, 1.9f)
         taskNavigation = p.getBoolean("taskNavigation", true)
         hapticsEnabled = p.getBoolean("hapticsEnabled", true)
-        liquidGlassEnabled = p.getBoolean("liquidGlassEnabled", false)
+        liquidGlassEnabled = p.getBoolean("liquidGlassEnabled", true)
+        glassHighlight = p.getFloat("glassHighlight", .55f).coerceIn(0f, 1f)
+        gaussianGlassBlur = p.getFloat("gaussianGlassBlur", 16f).coerceIn(0f, 24f)
         liquidGlassBlur =
             p.getFloat("liquidGlassBlur", 0f).let {
                 if (it.isFinite()) it.coerceIn(0f, 24f) else 0f
@@ -129,6 +135,7 @@ internal object ExperienceSettings {
             ?.getSharedPreferences("experience-v1", Context.MODE_PRIVATE)
             ?.edit()
             ?.putString("reasoning", reasoningMode)
+            ?.putStringSet("hiddenModels", hiddenModels)
             ?.putString("browserMode", browserMode.key)
             ?.putInt("agents", maxAgents)
             ?.putBoolean("memoryEnabled", memoryEnabled)
@@ -138,6 +145,8 @@ internal object ExperienceSettings {
             ?.putBoolean("hapticsEnabled", hapticsEnabled)
             ?.putBoolean("liquidGlassEnabled", liquidGlassEnabled)
             ?.putFloat("glassTransparency", glassTransparency)
+            ?.putFloat("glassHighlight", glassHighlight)
+            ?.putFloat("gaussianGlassBlur", gaussianGlassBlur)
             ?.putFloat("liquidGlassBlur", liquidGlassBlur)
             ?.putBoolean("keepTasksAwake", keepTasksAwake)
             ?.putBoolean("keepSandboxesAwake", keepSandboxesAwake)

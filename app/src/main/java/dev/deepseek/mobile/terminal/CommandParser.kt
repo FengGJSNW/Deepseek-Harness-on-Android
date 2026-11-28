@@ -1,11 +1,17 @@
 package dev.deepseek.mobile.terminal
 
 data class Redirect(val kind: String, val path: String)
+data class ShellAssignment(val name: String, val value: String) {
+    init { require(name.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) }
+}
+
+class AssignmentWithoutCommand : IllegalArgumentException("环境赋值必须与具体命令放在同一条语句中")
 
 data class SimpleCommand(
     val argv: List<String>,
     val redirects: List<Redirect>,
     val connector: String,
+    val assignments: List<ShellAssignment> = emptyList(),
 )
 
 data class CommandPlan(val commands: List<SimpleCommand>) {
@@ -14,6 +20,7 @@ data class CommandPlan(val commands: List<SimpleCommand>) {
         commands
             .mapIndexed { i, c ->
                 (if (i == 0) "" else " ${commands[i - 1].connector} ") +
+                    c.assignments.joinToString("") { "${it.name}=${shellQuote(it.value)} " } +
                     c.argv.joinToString(" ") { shellQuote(it) } +
                     c.redirects.joinToString("") { " ${it.kind} ${shellQuote(it.path)}" }
             }
@@ -22,7 +29,11 @@ data class CommandPlan(val commands: List<SimpleCommand>) {
 
 /** Deliberately bounded shell grammar. Expansions, scripts and background jobs fail closed. */
 object CommandParser {
-    private data class Token(val value: String, val operator: Boolean = false)
+    private data class Token(
+        val value: String,
+        val operator: Boolean = false,
+        val assignmentNameLength: Int = -1,
+    )
 
     private val operators = listOf("2>>", "2>", "&&", "||", ">>", ";", "|", ">", "<")
 
@@ -32,13 +43,17 @@ object CommandParser {
         val tokens = mutableListOf<Token>()
         var word = StringBuilder()
         var started = false
+        var assignmentEligible = true
+        var assignmentNameLength = -1
         var quote: Char? = null
         var i = 0
         fun flush() {
             if (started) {
-                tokens.add(Token(word.toString()))
+                tokens.add(Token(word.toString(), assignmentNameLength = assignmentNameLength))
                 word = StringBuilder()
                 started = false
+                assignmentEligible = true
+                assignmentNameLength = -1
             }
         }
         while (i < text.length) {
@@ -63,11 +78,13 @@ object CommandParser {
             }
             when {
                 c == '\'' || c == '"' -> {
+                    if (assignmentNameLength < 0) assignmentEligible = false
                     quote = c
                     started = true
                     i++
                 }
                 c == '\\' -> {
+                    if (assignmentNameLength < 0) assignmentEligible = false
                     require(i + 1 < text.length) { "不完整的转义" }
                     word.append(text[++i])
                     started = true
@@ -97,6 +114,9 @@ object CommandParser {
                     while (i < text.length && text[i] != '\n') i++
                 }
                 else -> {
+                    if (c == '=' && assignmentNameLength < 0 && assignmentEligible &&
+                        word.toString().matches(Regex("[A-Za-z_][A-Za-z0-9_]*")))
+                        assignmentNameLength = word.length
                     word.append(c)
                     started = true
                     i++
@@ -108,24 +128,31 @@ object CommandParser {
         val result = mutableListOf<SimpleCommand>()
         var argv = mutableListOf<String>()
         var redirects = mutableListOf<Redirect>()
+        var assignments = mutableListOf<ShellAssignment>()
         i = 0
         while (i < tokens.size) {
             val token = tokens[i++]
             if (!token.operator) {
-                argv.add(token.value)
+                if (argv.isEmpty() && token.assignmentNameLength >= 0) {
+                    val n = token.assignmentNameLength
+                    assignments.add(ShellAssignment(token.value.take(n), token.value.drop(n + 1)))
+                } else argv.add(token.value)
                 continue
             }
             if (token.value in listOf(">", ">>", "2>", "2>>", "<")) {
                 require(i < tokens.size && !tokens[i].operator) { "重定向缺少文件路径" }
                 redirects.add(Redirect(token.value, tokens[i++].value))
             } else {
+                if (argv.isEmpty() && assignments.isNotEmpty()) throw AssignmentWithoutCommand()
                 require(argv.isNotEmpty()) { "连接符前缺少命令" }
-                result.add(SimpleCommand(argv, redirects, token.value))
+                result.add(SimpleCommand(argv, redirects, token.value, assignments))
                 argv = mutableListOf()
                 redirects = mutableListOf()
+                assignments = mutableListOf()
             }
         }
-        if (argv.isNotEmpty()) result.add(SimpleCommand(argv, redirects, ";"))
+        if (argv.isEmpty() && assignments.isNotEmpty()) throw AssignmentWithoutCommand()
+        if (argv.isNotEmpty()) result.add(SimpleCommand(argv, redirects, ";", assignments))
         else require(result.isNotEmpty() && result.last().connector == ";") { "连接符后缺少命令" }
         require(result.size <= 32) { "一次最多执行 32 条子命令" }
         return CommandPlan(result)

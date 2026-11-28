@@ -1,0 +1,517 @@
+[
+  {
+    "title": "基础配置",
+    "fields": [
+      {
+        "key": "provider_settings.enable",
+        "label": "AI 对话总开关",
+        "desc": "允许配置文件中的 AI 对话能力。",
+        "type": "switch",
+        "value": true,
+        "tab": "ai"
+      }
+    ],
+    "tab": "ai"
+  },
+  {
+    "title": "模型",
+    "fields": [
+      {
+        "key": "models.chat",
+        "label": "对话模型列表",
+        "desc": "按优先级选择首选模型与回退模型。",
+        "type": "models",
+        "value": "chat",
+        "tab": "ai",
+        "aliases": [
+          "provider_settings.default_provider_id",
+          "provider_settings.fallback_chat_models"
+        ]
+      },
+      {
+        "key": "models.image",
+        "label": "图片转述模型列表",
+        "desc": "为不支持视觉输入的模型提供图片描述。",
+        "type": "models",
+        "value": "image",
+        "tab": "ai",
+        "aliases": [
+          "provider_settings.default_image_caption_provider_id"
+        ]
+      },
+      {
+        "key": "models.stt",
+        "label": "语音转文本模型列表",
+        "desc": "STT · 将收到的语音转为文字。",
+        "type": "models",
+        "value": "stt",
+        "tab": "ai",
+        "aliases": [
+          "provider_stt_settings.enable"
+        ]
+      },
+      {
+        "key": "models.tts",
+        "label": "文本转语音模型列表",
+        "desc": "TTS · 将回复转换为语音。",
+        "type": "models",
+        "value": "tts",
+        "tab": "ai",
+        "aliases": [
+          "provider_tts_settings.enable"
+        ]
+      },
+      {
+        "key": "provider_settings.request_max_retries",
+        "label": "请求重试次数",
+        "desc": "单次模型请求遇到可重试错误时的最大尝试次数。",
+        "type": "number",
+        "value": 1,
+        "tab": "ai",
+        "min": 1,
+        "max": 20,
+        "step": 1,
+        "unit": "次"
+      },
+      {
+        "key": "provider_settings.image_caption_prompt",
+        "label": "图片转述提示词",
+        "desc": "",
+        "type": "textarea",
+        "value": "Please describe the image using Chinese.",
+        "tab": "ai"
+      }
+    ],
+    "tab": "ai"
+  },
+  {
+    "title": "人格",
+    "fields": [
+      {
+        "key": "provider_settings.default_personality",
+        "label": "默认人格",
+        "desc": "选择已有的人格文件。",
+        "type": "personality",
+        "value": "",
+        "tab": "ai"
+      },
+      {
+        "key": "personality.preview",
+        "label": "人格快速预览",
+        "desc": "查看系统提示词、工具与技能。",
+        "type": "preview",
+        "value": "",
+        "tab": "ai"
+      }
+    ],
+    "tab": "ai"
+  },
+  {
+    "title": "知识库",
+    "fields": [
+      {
+        "key": "kb_enabled",
+        "label": "启用知识库检索",
+        "desc": "使用角色知识和选定知识库回答消息。",
+        "type": "switch",
+        "value": true
+      },
+      {
+        "key": "kb_names",
+        "label": "知识库列表",
+        "desc": "选择一个或多个已有知识库。",
+        "type": "knowledge",
+        "value": [],
+        "tab": "ai"
+      },
+      {
+        "key": "kb_fusion_top_k",
+        "label": "融合检索结果数",
+        "desc": "多个知识库检索结果融合后的返回结果数量",
+        "type": "number",
+        "value": 20,
+        "tab": "ai",
+        "min": 1,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "kb_final_top_k",
+        "label": "最终返回结果数",
+        "desc": "从知识库中检索到的结果数量,越大可能获得越多相关信息,但也可能引入噪音。建议根据实际需求调整",
+        "type": "number",
+        "value": 5,
+        "tab": "ai",
+        "min": 1,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "tab": "ai"
+  },
+  {
+    "title": "网页搜索",
+    "fields": [
+      {
+        "key": "provider_settings.web_search",
+        "label": "启用网页搜索",
+        "desc": "",
+        "type": "switch",
+        "value": false,
+        "tab": "ai"
+      }
+    ],
+    "tab": "ai"
+  },
+  {
+    "title": "上下文管理策略",
+    "fields": [
+      {
+        "key": "provider_settings.max_context_length",
+        "label": "最大保留轮数",
+        "desc": "普通会话历史超过该轮数后，才会按下方策略进行持久化截断或 LLM 压缩；请求发送前也会先按该值约束上下文。-1 表示不按轮数限制。",
+        "type": "number",
+        "value": 50,
+        "tab": "ai",
+        "min": -1,
+        "max": 100000,
+        "step": 1,
+        "unit": "轮",
+        "hint": "-1 表示不限制对话轮数。"
+      },
+      {
+        "key": "provider_settings.dequeue_context_length",
+        "label": "一次丢弃轮数",
+        "desc": "当超过\"压缩前最多保留对话轮数\"且无法使用 LLM 压缩时，一次丢弃多少轮旧对话；请求期截断也会复用该值。",
+        "type": "number",
+        "value": 10,
+        "tab": "ai",
+        "min": 1,
+        "max": 100000,
+        "step": 1,
+        "unit": "轮"
+      },
+      {
+        "key": "provider_settings.context_limit_reached_strategy",
+        "label": "超限处理方式",
+        "desc": "普通会话历史仅在超过\"压缩前最多保留对话轮数\"后执行该策略；请求发送前也会在上下文 token 接近模型窗口时使用同一策略保护本次请求。",
+        "type": "select",
+        "value": "llm_compress",
+        "tab": "ai",
+        "options": [
+          [
+            "llm_compress",
+            "LLM 压缩"
+          ],
+          [
+            "truncate",
+            "按轮数截断"
+          ]
+        ]
+      },
+      {
+        "key": "provider_settings.llm_compress_instruction",
+        "label": "压缩提示词",
+        "desc": "如果为空则使用默认提示词。",
+        "type": "textarea",
+        "value": "Based on our full conversation history, produce a concise summary of key takeaways and/or project progress.\nThe primary goal of this summary is to enable seamless continuation of the work that follows.\n1. Systematically cover all core topics discussed and the final conclusion/outcome for each; clearly highlight the latest primary focus.\n2. If any tools were used, summarize tool usage (total call count) and extract the most valuable insights from tool outputs.\n3. If any materials (files, documents, code, references) were read during the conversation that may be helpful for subsequent work, list each one with its scope and path.\n4. If there was an initial user goal, state it first and describe the current progress/status.\n5. Write the summary in the user's language.\n",
+        "tab": "ai"
+      },
+      {
+        "key": "provider_settings.llm_compress_keep_recent_ratio",
+        "label": "保留最近上下文比例",
+        "desc": "按当前上下文 token 数保留最近内容，范围 0-0.3。0.15 表示保留 15%；比例大于 0 时至少保留最后一轮。",
+        "type": "number",
+        "value": 0.15,
+        "tab": "ai",
+        "min": 0,
+        "max": 0.3,
+        "step": 0.01,
+        "display": "percent"
+      },
+      {
+        "key": "provider_settings.llm_compress_provider_id",
+        "label": "压缩模型",
+        "desc": "留空时使用当前聊天模型进行压缩；如果模型不可用或压缩失败，将回退为\"按对话轮数截断\"的策略。",
+        "type": "compress",
+        "value": "",
+        "tab": "ai"
+      },
+      {
+        "key": "provider_settings.fallback_max_context_tokens",
+        "label": "上下文窗口兜底值",
+        "desc": "当 max_context_tokens 为 0 且模型不在内置元数据中时，使用此值作为上下文窗口大小。默认 128000。",
+        "type": "number",
+        "value": "",
+        "tab": "ai",
+        "min": 1,
+        "max": 10000000,
+        "step": 1,
+        "unit": "tokens",
+        "placeholder": "128000",
+        "empty": "使用默认值 128,000",
+        "nullable": true
+      }
+    ],
+    "tab": "ai"
+  },
+  {
+    "title": "其他配置",
+    "fields": [
+      {
+        "key": "provider_settings.display_reasoning_text",
+        "label": "显示思考内容",
+        "desc": "",
+        "type": "switch",
+        "value": false,
+        "tab": "ai"
+      },
+      {
+        "key": "provider_settings.streaming_response",
+        "label": "流式输出",
+        "desc": "",
+        "type": "switch",
+        "value": false,
+        "tab": "ai"
+      },
+      {
+        "key": "provider_settings.identifier",
+        "label": "用户识别",
+        "desc": "启用后,会在提示词前包含用户 ID 信息。",
+        "type": "switch",
+        "value": false,
+        "tab": "ai"
+      },
+      {
+        "key": "provider_settings.group_name_display",
+        "label": "显示群名称",
+        "desc": "启用后,在支持的平台(OneBot v11)上会在提示词前包含群名称信息。",
+        "type": "switch",
+        "value": false,
+        "tab": "ai"
+      },
+      {
+        "key": "provider_settings.datetime_system_prompt",
+        "label": "现实世界时间感知",
+        "desc": "启用后,会在系统提示词中附带当前时间信息。",
+        "type": "switch",
+        "value": true,
+        "tab": "ai"
+      },
+      {
+        "key": "provider_settings.sanitize_context_by_modalities",
+        "label": "历史上下文清理",
+        "desc": "开启后，在每次请求 LLM 前会按当前模型提供商中所选择的模型能力删除对话中不支持的图片/工具调用结构（会改变模型看到的历史）",
+        "type": "switch",
+        "value": false,
+        "tab": "ai"
+      },
+      {
+        "key": "provider_settings.wake_prefix",
+        "label": "LLM 聊天额外唤醒前缀",
+        "desc": "如果唤醒前缀为 /, 额外聊天唤醒前缀为 chat,则需要 /chat 才会触发 LLM 请求",
+        "type": "text",
+        "value": "",
+        "tab": "ai"
+      },
+      {
+        "key": "provider_settings.image_compress_enabled",
+        "label": "启用图片压缩",
+        "desc": "启用后，发送给多模态模型前会先压缩本地大图片。",
+        "type": "switch",
+        "value": true,
+        "tab": "ai"
+      },
+      {
+        "key": "provider_settings.image_compress_options.max_size",
+        "label": "最大边长",
+        "desc": "压缩后图片的最长边，单位为像素。超过该尺寸时会按比例缩放。",
+        "type": "number",
+        "value": 1280,
+        "tab": "ai",
+        "min": 1,
+        "max": 16384,
+        "step": 1,
+        "unit": "px"
+      },
+      {
+        "key": "provider_settings.image_compress_options.quality",
+        "label": "JPEG 质量",
+        "desc": "JPEG 输出质量，范围为 1-100。值越高，画质越好，文件也越大。",
+        "type": "number",
+        "value": 95,
+        "tab": "ai",
+        "min": 1,
+        "max": 100,
+        "step": 1,
+        "unit": "%"
+      }
+    ],
+    "tab": "ai"
+  },
+  {
+    "title": "分段回复",
+    "fields": [
+      {
+        "key": "platform_settings.segmented_reply.enable",
+        "label": "启用分段回复",
+        "desc": "",
+        "type": "switch",
+        "value": false,
+        "tab": "extension"
+      },
+      {
+        "key": "platform_settings.segmented_reply.only_llm_result",
+        "label": "仅对 LLM 结果分段",
+        "desc": "",
+        "type": "switch",
+        "value": true,
+        "tab": "extension"
+      },
+      {
+        "key": "platform_settings.segmented_reply.interval_method",
+        "label": "间隔方法",
+        "desc": "random 为随机时间，log 为根据消息长度计算，$y=log_<log_base>(x)$，x为字数，y的单位为秒。",
+        "type": "select",
+        "value": "random",
+        "tab": "extension",
+        "options": [
+          [
+            "random",
+            "随机时间"
+          ],
+          [
+            "log",
+            "按消息长度（log）"
+          ]
+        ]
+      },
+      {
+        "key": "platform_settings.segmented_reply.interval",
+        "label": "随机间隔时间",
+        "desc": "格式:最小值,最大值(如:1.5,3.5)",
+        "type": "text",
+        "value": "1.5,3.5",
+        "tab": "extension"
+      },
+      {
+        "key": "platform_settings.segmented_reply.words_count_threshold",
+        "label": "分段回复字数阈值",
+        "desc": "分段回复的字数上限。只有字数小于此值的消息才会被分段，超过此值的长消息将直接发送（不分段），默认为 150。",
+        "type": "number",
+        "value": 150,
+        "tab": "extension",
+        "min": 1,
+        "max": 100000,
+        "step": 1,
+        "unit": "字"
+      },
+      {
+        "key": "platform_settings.segmented_reply.split_mode",
+        "label": "分段模式",
+        "desc": "",
+        "type": "select",
+        "value": "regex",
+        "tab": "extension",
+        "options": [
+          [
+            "regex",
+            "正则表达式"
+          ]
+        ]
+      },
+      {
+        "key": "platform_settings.segmented_reply.regex",
+        "label": "分段正则表达式",
+        "desc": "用于按正则规则识别分段点。建议使用能匹配分隔符的表达式。",
+        "type": "text",
+        "value": ".*?[。？！~…]+|.+$",
+        "tab": "extension"
+      },
+      {
+        "key": "platform_settings.segmented_reply.content_cleanup_rule",
+        "label": "内容过滤正则表达式",
+        "desc": "移除分段后内容中的指定内容。如填写 [。?!] 将移除所有的句号、问号、感叹号。",
+        "type": "text",
+        "value": "",
+        "tab": "extension"
+      }
+    ],
+    "tab": "platform"
+  },
+  {
+    "title": "群聊上下文感知",
+    "fields": [
+      {
+        "key": "provider_ltm_settings.group_icl_enable",
+        "label": "启用群聊上下文感知",
+        "desc": "",
+        "type": "switch",
+        "value": false,
+        "tab": "extension"
+      },
+      {
+        "key": "provider_ltm_settings.group_message_max_cnt",
+        "label": "最大消息数量",
+        "desc": "",
+        "type": "number",
+        "value": 300,
+        "tab": "extension",
+        "min": 1,
+        "max": 100000,
+        "step": 1,
+        "unit": "条"
+      },
+      {
+        "key": "provider_ltm_settings.image_caption",
+        "label": "自动理解图片",
+        "desc": "需要设置群聊图片转述模型。",
+        "type": "switch",
+        "value": false,
+        "tab": "extension"
+      },
+      {
+        "key": "provider_ltm_settings.active_reply.enable",
+        "label": "主动回复",
+        "desc": "",
+        "type": "switch",
+        "value": false,
+        "tab": "extension"
+      }
+    ],
+    "tab": "extension"
+  },
+  {
+    "title": "戳一戳",
+    "tab": "extension",
+    "fields": [
+      {
+        "key": "extensions.poke.enabled",
+        "label": "允许机器人反戳",
+        "desc": "接收机器人发来的戳一戳，本机角色可以随机反戳。",
+        "type": "switch",
+        "value": true
+      },
+      {
+        "key": "extensions.poke.probability",
+        "label": "本机反戳概率（%）",
+        "desc": "只响应戳到自己的事件，不触发机器人之间的循环。",
+        "type": "number",
+        "value": 30,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "extensions.poke.cooldown",
+        "label": "反戳冷却（秒）",
+        "desc": "本机角色对同一聊天的最短反戳间隔。",
+        "type": "number",
+        "value": 10,
+        "min": 1,
+        "max": 300,
+        "step": 1
+      }
+    ]
+  }
+]

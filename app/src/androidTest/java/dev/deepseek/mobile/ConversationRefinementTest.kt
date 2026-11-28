@@ -121,16 +121,13 @@ class ConversationRefinementTest {
             task.status = "done"
         }
         ui.onNodeWithText("最终回报").assertIsDisplayed()
-        ui.onNodeWithText("中间进度").assertDoesNotExist()
-        ui.onNodeWithText("查看思考").assertDoesNotExist()
-        TestSnapshots.capture(ui, "v072-work-collapsed")
-        ui.onNodeWithTag("work-details-toggle").performClick()
         ui.onNodeWithText("中间进度").assertExists()
-        ui.onNodeWithText("查看思考").performClick()
+        ui.onNodeWithTag("work-details-toggle").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-toggle").performClick()
         ui.onNodeWithText("需要检查材料").assertIsDisplayed()
-        ui.onNodeWithContentDescription("关闭面板").performClick()
-        ui.onNodeWithTag("work-details-toggle").performClick()
-        ui.onNodeWithText("中间进度").assertDoesNotExist()
+        TestSnapshots.capture(ui, "0901-work-compact-summary")
+        ui.onNodeWithTag("thinking-toggle").performClick()
+        ui.onNodeWithText("需要检查材料").assertDoesNotExist()
     }
 
     @Test

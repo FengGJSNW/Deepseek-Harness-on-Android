@@ -5,13 +5,15 @@ import java.security.MessageDigest
 import java.util.UUID
 import org.json.JSONObject
 
+internal const val MAX_TERMINAL_COMMAND_LENGTH = 16_384
+
 enum class TerminalLevel(val key: String, val title: String, val detail: String) {
     SANDBOX("sandbox", "Sandbox", "独立 Linux · 项目共享工具与包环境"),
     ISOLATED("isolated", "旧隔离工作区", "旧版文件终端 · 仅用于历史任务兼容"),
     APP("app", "应用用户", "真实 sh · Android 应用 UID"),
-    SHELL("shell", "Shizuku Shell", "真实 sh · 需要 Shizuku 的 Shell 授权"),
-    ROOT_GUARDED("root_guarded", "受限 Root", "独立命名空间 · 工作区外只读"),
-    ROOT("root", "完全 Root", "真实 su · 由 Root 管理器授权");
+    SHELL("shell", "Shell", "真实 sh · 需要 Shizuku 的 Shell 授权"),
+    ROOT_GUARDED("root_guarded", "ROOT", "独立命名空间 · 工作区外只读"),
+    ROOT("root", "ROOT", "真实 su · 由 Root 管理器授权");
 
     companion object {
         fun of(key: String) = entries.firstOrNull { it.key == key } ?: SANDBOX
@@ -24,7 +26,12 @@ enum class RuleDecision {
     DENY,
 }
 
-data class Inspection(val decision: RuleDecision, val reasons: List<String>, val plan: CommandPlan?)
+data class Inspection(
+    val decision: RuleDecision,
+    val reasons: List<String>,
+    val plan: CommandPlan?,
+    val requiresHuman: Boolean = false,
+)
 
 data class ReviewVerdict(val decision: RuleDecision, val reason: String)
 
@@ -53,6 +60,8 @@ class TerminalRun(
     val cwd: String,
     val level: String,
 ) {
+    var similarAllowed by mutableStateOf(false)
+    var similarDescription by mutableStateOf("")
     var status by mutableStateOf("reviewing")
     var output by mutableStateOf("")
     var stderr by mutableStateOf("")

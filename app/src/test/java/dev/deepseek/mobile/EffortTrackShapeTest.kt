@@ -28,7 +28,7 @@ class EffortTrackShapeTest {
     fun adjustmentStaysWithinTheSmallArcJoinAndDoesNotFlattenTheCap() {
         val radius = 12f
         val b = effortCapBlend(radius)
-        assertTrue(b.end.x < 4f && b.end.y < .6f)
+        assertTrue(b.end.x < 6.4f && b.end.y < 1.9f)
         for (i in 0..100) {
             val t = i / 100f
             val p =
@@ -41,6 +41,6 @@ class EffortTrackShapeTest {
                 abs((p - Offset(0f, radius)).getDistance() - radius) < .04f,
             )
         }
-        assertEquals(144f, 180f - 2 * EffortCapBlendDegrees, 0f)
+        assertEquals(116f, 180f - 2 * EffortCapBlendDegrees, 0f)
     }
 }

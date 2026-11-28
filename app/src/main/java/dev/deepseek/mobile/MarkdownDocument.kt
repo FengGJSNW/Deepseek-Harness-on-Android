@@ -75,7 +75,8 @@ internal object MarkdownDocument {
     private val summaryLine = Regex("^ *<summary>(.*?)</summary> *$", RegexOption.IGNORE_CASE)
     private val fenceLine = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
 
-    private fun parseDocument(raw: String): List<MarkdownBlock> {
+    private fun parseDocument(source: String): List<MarkdownBlock> {
+        val raw = markdownTableBoundaries(source)
         if (!raw.contains("<details", ignoreCase = true)) return blocks(parser.parse(raw), 0)
         val output = mutableListOf<MarkdownBlock>()
         var fence = ""

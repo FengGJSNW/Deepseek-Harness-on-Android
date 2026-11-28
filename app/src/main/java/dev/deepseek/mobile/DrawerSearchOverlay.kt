@@ -41,6 +41,17 @@ internal class DrawerSearchController {
     fun close() {
         visible = false
     }
+
+    fun selectResult(item: DrawerSearchItem) {
+        if (!visible) return
+        val open = openResult ?: return
+        if (item.kind == DrawerSearchKind.CHATS) {
+            // Chat and Work both leave the drawer immediately when opening a conversation.
+            visible = false
+            motion.dismissForNavigation()
+        }
+        open(item)
+    }
 }
 
 internal val LocalDrawerSearch = staticCompositionLocalOf<DrawerSearchController?> { null }
@@ -54,15 +65,33 @@ internal fun Modifier.searchBackgroundBlur(progress: State<Float>): Modifier = g
 }
 
 @Composable
-internal fun DrawerSearchOverlay(search: DrawerSearchController, progress: State<Float>) {
+internal fun DrawerSearchOverlay(
+    search: DrawerSearchController,
+    progress: State<Float>,
+    chat: RoleChatClient? = null,
+) {
     val visible = search.visible
+    val surface = androidx.compose.material3.MaterialTheme.colorScheme.surface
+    val darkChat = chat != null && surface.luminance() < .5f
     val t = progress.value.coerceIn(0f, 1f)
     if (!search.motion.retained) return
     val motion = search.motion
     val focus = remember { FocusRequester() }
     val manager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val index by rememberDrawerSearchIndex(search.motion.retained, AssistantState.appMode == "work")
+    val index by
+        if (chat == null)
+            rememberDrawerSearchIndex(search.motion.retained, AssistantState.appMode == "work")
+        else {
+            val service = chat.service
+            val state = chat.state
+            produceState(DrawerSearchIndex(loading = true), service, state, chat.messages) {
+                value =
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        chat.searchIndex(service, state)
+                    }
+            }
+        }
     val close: () -> Unit = {
         search.close()
         manager.clearFocus()
@@ -86,8 +115,15 @@ internal fun DrawerSearchOverlay(search: DrawerSearchController, progress: State
         Box(
             Modifier.matchParentSize()
                 .background(
-                    Color(0xFFF2F2F0)
-                        .copy(alpha = t * if (Build.VERSION.SDK_INT >= 31) .52f else .94f),
+                    (if (darkChat) surface else Color(0xFFF2F2F0)).copy(
+                        alpha =
+                            t *
+                                when {
+                                    Build.VERSION.SDK_INT < 31 -> .94f
+                                    darkChat -> .86f
+                                    else -> .52f
+                                },
+                    ),
                 )
                 .clickable(
                     remember { MutableInteractionSource() },
@@ -179,7 +215,7 @@ internal fun DrawerSearchOverlay(search: DrawerSearchController, progress: State
                             PrismSearchField(
                                 search.query,
                                 { search.query = it },
-                                "搜索会话、图片、文件和项目",
+                                if (chat == null) "搜索会话、图片、文件和项目" else "搜索聊天、联系人或消息",
                                 "搜索内容",
                                 {
                                     focus.requestFocus()
@@ -230,7 +266,7 @@ internal fun DrawerSearchOverlay(search: DrawerSearchController, progress: State
                     )
                     .graphicsLayer { alpha = frame.content },
             ) { item ->
-                search.openResult?.invoke(item)
+                search.selectResult(item)
             }
         }
     }

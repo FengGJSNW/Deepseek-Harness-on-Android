@@ -15,7 +15,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.deepseek.mobile.terminal.*
-import kotlinx.coroutines.*
 
 @Composable
 internal fun TerminalCard(id: String) {
@@ -26,6 +25,7 @@ internal fun TerminalCard(id: String) {
         return
     }
     var commandExpanded by remember(id) { mutableStateOf(false) }
+    var commandOverflow by remember(id) { mutableStateOf(false) }
     var outputExpanded by remember(id) { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
@@ -52,6 +52,7 @@ internal fun TerminalCard(id: String) {
             SelectionContainer(Modifier.weight(1f)) {
                 Text(
                     "$ ${run.command}",
+                    onTextLayout = { if (!commandExpanded) commandOverflow = it.hasVisualOverflow },
                     fontFamily = DshaFonts.mono,
                     color = WhaleInk,
                     fontSize = 12.sp,
@@ -84,13 +85,13 @@ internal fun TerminalCard(id: String) {
                 }
             }
         }
-        DshaTextButton(onClick = { commandExpanded = !commandExpanded }) {
-            Text(
-                if (commandExpanded) "收起命令" else "完整命令",
-                fontSize = 10.sp,
-                color = WhaleMuted,
-            )
-        }
+        if (commandExpanded || commandOverflow)
+            DshaButton(
+                style = DshaButtonStyle.Tonal,
+                onClick = { commandExpanded = !commandExpanded },
+            ) {
+                DshaButtonLabel(if (commandExpanded) "收起命令" else "完整命令")
+            }
         SelectionContainer {
             Column(
                 Modifier.fillMaxWidth()
@@ -138,19 +139,18 @@ internal fun TerminalCard(id: String) {
         if (run.executionStarted == false && run.status in setOf("failed", "denied"))
             Text("命令未启动 · ${run.errorCode}", fontSize = 10.sp, color = Color(0xFFB05B50))
         run.verifiedUid?.let { Text("执行通道 UID $it", fontSize = 10.sp, color = WhaleMuted) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            DshaTextButton(onClick = { outputExpanded = !outputExpanded }) {
-                Text(
-                    if (outputExpanded) "收起输出" else "展开输出",
-                    fontSize = 10.sp,
-                    color = WhaleMuted,
-                )
-            }
-            if (run.status in setOf("running", "reviewing", "waiting"))
-                DshaTextButton(onClick = { manager.stop(id) }) {
-                    Text("停止", color = Color(0xFFB05B50), fontSize = 10.sp)
+        DshaActionRow {
+            if (outputExpanded || run.output.count { it == '\n' } > 6 || run.output.length > 1200)
+                DshaButton(
+                    style = DshaButtonStyle.Tonal,
+                    onClick = { outputExpanded = !outputExpanded },
+                ) {
+                    DshaButtonLabel(if (outputExpanded) "收起输出" else "展开输出")
                 }
-            Spacer(Modifier.weight(1f))
+            if (run.status in setOf("running", "reviewing", "waiting"))
+                DshaButton(onClick = { manager.stop(id) }, style = DshaButtonStyle.Danger) {
+                    DshaButtonLabel("停止")
+                }
             Text(
                 (if (run.exitCode != null) "exit ${run.exitCode} · " else "") +
                     when (run.status) {
@@ -164,6 +164,7 @@ internal fun TerminalCard(id: String) {
                         "interrupted" -> "已中断"
                         else -> "执行结束"
                     },
+                modifier = Modifier.align(Alignment.CenterVertically),
                 fontSize = 10.sp,
                 color = WhaleMuted,
             )
@@ -172,11 +173,15 @@ internal fun TerminalCard(id: String) {
 }
 
 @Composable
-internal fun TerminalSettingsSheet(c: Conversation, close: () -> Unit) {
+internal fun TerminalSettingsSheet(
+    c: Conversation,
+    initialTab: String = "environment",
+    close: () -> Unit,
+) {
     val context = LocalContext.current
     val manager = AgentService.current?.terminal
     val store = remember(context) { TerminalConfigStore(context) }
-    var tab by remember { mutableStateOf("environment") }
+    var tab by remember { mutableStateOf(initialTab) }
     val editors = remember { mutableMapOf<String, MutableState<String>>() }
     var text by
         remember(c.terminalLevel, tab) {
@@ -192,78 +197,46 @@ internal fun TerminalSettingsSheet(c: Conversation, close: () -> Unit) {
         }
     var message by remember { mutableStateOf("") }
     var inspectCommand by remember { mutableStateOf("pwd; ls") }
-    val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     WhaleSheet("对话终端", "运行权限和执行审批分开选择。设置用于之后提交的任务。", close) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("environment" to "运行环境", "json" to "命令 JSON", "toml" to "审查 TOML").forEach {
-                (key, title) ->
-                FilterChip(
-                    selected = tab == key,
-                    onClick = {
-                        tab = key
-                        message = ""
-                    },
-                    label = { Text(title, fontSize = 11.sp) },
-                )
-            }
-        }
+        DshaSegments(
+            options = listOf("environment" to "运行环境", "json" to "命令 JSON", "toml" to "审查 TOML"),
+            selected = tab,
+            onSelect = {
+                tab = it
+                message = ""
+            },
+        )
         if (tab == "environment") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("终端环境", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 SandboxSwitch(c)
             }
-            SandboxSelection(c)
-            TerminalLevel.entries
-                .filter { it !in setOf(TerminalLevel.ISOLATED, TerminalLevel.SANDBOX) }
-                .forEachIndexed { index, level ->
-                    Surface(
-                        onClick = {
-                            selectTerminalLevel(c, level)
-                        },
-                        color =
-                            if (c.terminalLevel == level.key) Color(0xFFEEF4FF) else Color.White,
-                        shape = ContinuousShape(16.dp),
-                        border =
-                            BorderStroke(
-                                1.dp,
-                                if (c.terminalLevel == level.key) Color(0xFFB9D0FF) else WhaleLine,
-                            ),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            TerminalGroupLabel("手机环境")
+            SettingsGroup(showDividers = false) {
+                phoneTerminalChoices(c).forEach { level ->
+                    val title = terminalOptionTitle(level)
+                    DshaInteractiveRow(
+                        terminalIcon(level.key),
+                        title.text,
+                        listOf(title.status, terminalPolicyDetail(level))
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · "),
+                        selected = c.terminalLevel == level.key,
+                        tint = terminalColor(level.key),
+                        strikeTitle = title.unauthorized,
+                        singleLineTitle = true,
+                        compact = true,
                     ) {
-                        Row(
-                            Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "0${index + 1}",
-                                color = WhaleBlue,
-                                fontFamily = DshaFonts.mono,
-                                fontSize = 13.sp,
-                            )
-                            Column(Modifier.padding(start = 14.dp).weight(1f)) {
-                                Text(
-                                    level.title,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    level.detail,
-                                    color = WhaleMuted,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                            }
-                            if (c.terminalLevel == level.key)
-                                Icon(
-                                    AppIcons.Check,
-                                    "已选择",
-                                    Modifier.size(18.dp),
-                                    tint = WhaleBlue,
-                                )
-                        }
+                        selectTerminalLevel(context, c, level)
                     }
                 }
+            }
+            if (c.sandboxEnabled) {
+                HorizontalDivider(color = WhaleLine)
+                TerminalGroupLabel("Sandbox 环境")
+                SandboxSelection(c)
+            }
             val level = TerminalLevel.of(c.terminalLevel)
             val home = manager?.workspace(level, c.id).orEmpty()
             SelectionContainer {
@@ -298,39 +271,42 @@ internal fun TerminalSettingsSheet(c: Conversation, close: () -> Unit) {
             ) {
                 manager?.connections?.let { TerminalConnectionPanel(level, it) }
             }
-            OutlinedTextField(
+            Spacer(Modifier.height(18.dp))
+            DshaInputField(
+                "命令预检（不执行、不联网）",
                 inspectCommand,
                 { inspectCommand = it },
-                label = { Text("命令预检（不执行、不联网）") },
-                modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                lines = 2,
                 maxLines = 3,
-                visualTransformation = UprightSymbols.transformation,
+                code = true,
             )
-            DshaTextButton(
-                onClick = {
-                    try {
-                        val result =
-                            TerminalPolicy(store.load(c.terminalLevel).rules).let {
-                                if (c.terminalLevel == "sandbox")
-                                    it.inspectSandbox(inspectCommand, home, home)
-                                else it.inspect(inspectCommand, home, home)
-                            }
-                        message =
-                            "${result.decision}\n${result.reasons.joinToString("\n").ifBlank { "静态检查通过，执行时仍需独立审查" }}"
-                    } catch (e: Exception) {
-                        message = e.message.orEmpty()
-                    }
-                },
-            ) {
-                Text("检查命令结构与规则")
-            }
-            DshaTextButton(
-                onClick = {
-                    manager?.revokeGrants()
-                    message = "已清除所有类似命令授权"
-                },
-            ) {
-                Text("撤销类似命令授权")
+            DshaActionRow {
+                DshaTonalButton(
+                    onClick = {
+                        try {
+                            val result =
+                                TerminalPolicy(store.load(c.terminalLevel).rules).let {
+                                    if (c.terminalLevel == "sandbox")
+                                        it.inspectSandbox(inspectCommand, home, home)
+                                    else it.inspect(inspectCommand, home, home)
+                                }
+                            message =
+                                "${result.decision}\n${result.reasons.joinToString("\n").ifBlank { "静态检查通过，执行时仍需独立审查" }}"
+                        } catch (e: Exception) {
+                            message = e.message.orEmpty()
+                        }
+                    },
+                ) {
+                    DshaButtonLabel("检查命令结构与规则")
+                }
+                DshaTonalButton(
+                    onClick = {
+                        manager?.revokeGrants()
+                        message = "已清除所有类似命令授权"
+                    },
+                ) {
+                    DshaButtonLabel("撤销类似命令授权")
+                }
             }
         } else {
             Text(
@@ -341,20 +317,18 @@ internal fun TerminalSettingsSheet(c: Conversation, close: () -> Unit) {
                 color = WhaleMuted,
                 modifier = Modifier.padding(vertical = 10.dp),
             )
-            OutlinedTextField(
+            DshaInputField(
+                if (tab == "json") "命令规则 JSON" else "审查规则 TOML",
                 text,
                 { text = it },
-                modifier = Modifier.fillMaxWidth().height(320.dp),
-                textStyle =
-                    androidx.compose.ui.text.TextStyle(
-                        fontFamily = DshaFonts.mono,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                    ),
-                visualTransformation = UprightSymbols.transformation,
+                modifier = Modifier.height(320.dp),
+                lines = 8,
+                code = true,
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                DshaTextButton(
+            DshaActionRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                DshaTonalButton(
                     onClick = {
                         MainActivity.current?.importTerminalConfig { imported ->
                             text = imported
@@ -362,9 +336,9 @@ internal fun TerminalSettingsSheet(c: Conversation, close: () -> Unit) {
                         }
                     },
                 ) {
-                    Text("导入文件")
+                    DshaButtonLabel("导入文件")
                 }
-                DshaTextButton(
+                DshaTonalButton(
                     onClick = {
                         MainActivity.current?.exportTerminalConfig(
                             "${c.terminalLevel}.${if (tab == "json") "commands.json" else "reviewer.toml"}",
@@ -372,19 +346,21 @@ internal fun TerminalSettingsSheet(c: Conversation, close: () -> Unit) {
                         )
                     },
                 ) {
-                    Text("导出文件")
+                    DshaButtonLabel("导出文件")
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                DshaTextButton(
+            DshaActionRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                DshaTonalButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(text))
                         message = "已复制配置"
                     },
                 ) {
-                    Text("复制")
+                    DshaButtonLabel("复制")
                 }
-                DshaTextButton(
+                DshaTonalButton(
                     onClick = {
                         text =
                             if (tab == "json") TerminalPolicy.defaults()
@@ -392,7 +368,7 @@ internal fun TerminalSettingsSheet(c: Conversation, close: () -> Unit) {
                         message = "默认配置已载入编辑器，保存后生效"
                     },
                 ) {
-                    Text("默认")
+                    DshaButtonLabel("默认")
                 }
                 DshaButton(
                     onClick = {
@@ -409,7 +385,7 @@ internal fun TerminalSettingsSheet(c: Conversation, close: () -> Unit) {
                         }
                     },
                 ) {
-                    Text("校验并保存")
+                    DshaButtonLabel("校验并保存")
                 }
             }
             Text(
@@ -431,3 +407,6 @@ internal fun TerminalSettingsSheet(c: Conversation, close: () -> Unit) {
             }
     }
 }
+
+internal fun terminalOptionTitle(level: TerminalLevel): TerminalOptionTitle =
+    terminalOptionTitle(level, AgentService.current?.terminal?.connections?.state(level))

@@ -140,7 +140,7 @@ class UiComponentTest {
     }
 
     @Test
-    fun entireToggleRowIsOneAccessibleControlAndOnlyUserClicksVibrate() {
+    fun onlyTheLabeledSwitchChangesStateAndVibrates() {
         var value by mutableStateOf(false)
         var changes = 0
         content {
@@ -152,7 +152,10 @@ class UiComponentTest {
             }
         }
         ui.onAllNodes(hasClickAction()).assertCountEquals(1)
-        ui.onNodeWithText("触感反馈").performClick().assertIsOn()
+        ui.onNodeWithText("触感反馈").performTouchInput { click() }
+        assertEquals(0, changes)
+        assertTrue(effects.isEmpty())
+        ui.onNodeWithContentDescription("触感反馈").performClick().assertIsOn()
         assertEquals(1, changes)
         assertEquals(1, effects.size)
         ui.runOnIdle { value = false }
@@ -166,7 +169,7 @@ class UiComponentTest {
         content {
             ToggleSetting("终端命令", "支持代理环境变量的命令", true, enabled = false) { changes++ }
         }
-        ui.onNodeWithText("终端命令").assertIsNotEnabled().performTouchInput { click() }
+        ui.onNodeWithContentDescription("终端命令").assertIsNotEnabled().performTouchInput { click() }
         assertEquals(0, changes)
         assertTrue(effects.isEmpty())
     }

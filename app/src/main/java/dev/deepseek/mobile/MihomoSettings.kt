@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -190,7 +189,7 @@ internal fun MihomoSettings() {
             },
             enabled = !loading,
         ) {
-            Text("刷新")
+            DshaButtonLabel("刷新")
         }
     }
     if (page != "概览")
@@ -259,21 +258,21 @@ internal fun MihomoSettings() {
                     enabled = !loading,
                     onClick = { add = "url" },
                 ) {
-                    Text("导入订阅")
+                    DshaButtonLabel("导入订阅")
                 }
                 DshaButton(
                     style = DshaButtonStyle.Plain,
                     enabled = !loading,
                     onClick = { pick.launch(arrayOf("*/*")) },
                 ) {
-                    Text("导入 YAML")
+                    DshaButtonLabel("导入 YAML")
                 }
                 DshaButton(
                     style = DshaButtonStyle.Plain,
                     enabled = !loading,
                     onClick = { add = "text" },
                 ) {
-                    Text("粘贴 YAML")
+                    DshaButtonLabel("粘贴 YAML")
                 }
             }
         }
@@ -294,21 +293,21 @@ internal fun MihomoSettings() {
                             enabled = !loading,
                             onClick = { run { manager.refresh(profile.id) } },
                         ) {
-                            Text("更新订阅")
+                            DshaButtonLabel("更新订阅")
                         }
                     DshaButton(
                         style = DshaButtonStyle.Plain,
                         enabled = !loading,
                         onClick = { editing = profile },
                     ) {
-                        Text("编辑 YAML")
+                        DshaButtonLabel("编辑 YAML")
                     }
                     DshaButton(
                         style = DshaButtonStyle.Plain,
                         enabled = !loading,
                         onClick = { removing = profile },
                     ) {
-                        Text("删除")
+                        DshaButtonLabel("删除")
                     }
                 }
             }
@@ -370,7 +369,7 @@ internal fun MihomoSettings() {
                         }
                 },
             ) {
-                Text(if (measurement == null) "全局测速" else "停止测速")
+                DshaButtonLabel(if (measurement == null) "全局测速" else "停止测速")
             }
             if (measurement != null)
                 Text("已测 ${delays.size} 个", color = WhaleMuted, fontSize = 12.sp)
@@ -391,7 +390,7 @@ internal fun MihomoSettings() {
                     onClick = { group = key },
                     style = if (name == key) DshaButtonStyle.Filled else DshaButtonStyle.Tonal,
                 ) {
-                    Text(key)
+                    DshaButtonLabel(key)
                 }
             }
         }
@@ -401,17 +400,12 @@ internal fun MihomoSettings() {
                 fontSize = 13.sp,
                 color = WhaleMuted,
             )
-            OutlinedTextField(
-                query,
-                { query = it },
-                label = { Text("筛选节点") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            DshaInputField("筛选节点", query, { query = it })
             val all = row.optJSONArray("all") ?: JSONArray()
             val nodes =
                 sortedProxyNodes(
-                    List(all.length()) { all.optString(it) }.filter { it.contains(query, true) },
+                    List(all.length()) { all.optString(it) }
+                        .filter { matchesTags(query, listOf(it, "代理")) },
                     delays,
                     nodeSort,
                     hideUnavailable,
@@ -450,7 +444,7 @@ internal fun MihomoSettings() {
             }
             if (nodes.size > limit)
                 DshaButton(style = DshaButtonStyle.Plain, onClick = { limit += 40 }) {
-                    Text("显示更多")
+                    DshaButtonLabel("显示更多")
                 }
         }
     } else if (page == "规则") {
@@ -462,53 +456,59 @@ internal fun MihomoSettings() {
                 add = "rule"
             },
         ) {
-            Text("新增规则")
+            DshaButtonLabel("新增规则")
         }
-        OutlinedTextField(
-            query,
-            { query = it },
-            label = { Text("筛选规则") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        val filtered = ruleRows.withIndex().filter { it.value.raw.contains(query, true) }
+        DshaInputField("筛选规则", query, { query = it })
+        val filtered =
+            ruleRows.withIndex().filter { matchesTags(query, listOf(it.value.raw, "规则")) }
         filtered.take(limit).forEach { (index, rule) ->
-            Row(
+            Column(
                 Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("${index + 1}", Modifier.width(30.dp), fontSize = 12.sp, color = WhaleMuted)
-                Column(Modifier.weight(1f)) {
-                    Text(rule.value.ifBlank { rule.type }, maxLines = 2, fontSize = 14.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "${rule.type} · ${rule.target}",
-                        maxLines = 2,
-                        color = WhaleMuted,
+                        "${index + 1}",
+                        Modifier.width(30.dp),
                         fontSize = 12.sp,
+                        color = WhaleMuted,
                     )
+                    Column(Modifier.weight(1f)) {
+                        Text(rule.value.ifBlank { rule.type }, maxLines = 2, fontSize = 14.sp)
+                        Text(
+                            "${rule.type} · ${rule.target}",
+                            maxLines = 2,
+                            color = WhaleMuted,
+                            fontSize = 12.sp,
+                        )
+                    }
                 }
-                DshaButton(
-                    style = DshaButtonStyle.Plain,
-                    enabled = !loading,
-                    onClick = {
-                        ruleEdit = rule
-                        add = "rule"
-                    },
-                ) {
-                    Text("编辑")
-                }
-                DshaButton(
-                    style = DshaButtonStyle.Plain,
-                    enabled = !loading,
-                    onClick = { ruleDelete = rule },
-                ) {
-                    Text("删除")
+                DshaActionRow(horizontalArrangement = Arrangement.End) {
+                    DshaButton(
+                        style = DshaButtonStyle.Tonal,
+                        enabled = !loading,
+                        onClick = {
+                            ruleEdit = rule
+                            add = "rule"
+                        },
+                    ) {
+                        DshaButtonLabel("编辑")
+                    }
+                    DshaButton(
+                        style = DshaButtonStyle.Danger,
+                        enabled = !loading,
+                        onClick = { ruleDelete = rule },
+                    ) {
+                        DshaButtonLabel("删除")
+                    }
                 }
             }
             HorizontalDivider(color = WhaleLine)
         }
         if (filtered.size > limit)
-            DshaButton(style = DshaButtonStyle.Plain, onClick = { limit += 40 }) { Text("显示更多") }
+            DshaButton(style = DshaButtonStyle.Plain, onClick = { limit += 40 }) {
+                DshaButtonLabel("显示更多")
+            }
     } else if (!state.running) {
         SettingsStatusCard(AppIcons.Globe, "启动代理后查看$page")
     } else if (page == "连接") {
@@ -522,20 +522,17 @@ internal fun MihomoSettings() {
             enabled = !loading,
             onClick = { run { manager.disconnect() } },
         ) {
-            Text("断开全部连接")
+            DshaButtonLabel("断开全部连接")
         }
-        OutlinedTextField(
-            query,
-            { query = it },
-            label = { Text("筛选连接") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        DshaInputField("筛选连接", query, { query = it })
         val rows =
             List(connections.length()) { connections.optJSONObject(it) }
                 .filterNotNull()
                 .filter {
-                    it.optJSONObject("metadata")?.toString().orEmpty().contains(query, true)
+                    matchesTags(
+                        query,
+                        listOf(it.optJSONObject("metadata")?.toString().orEmpty(), "连接"),
+                    )
                 }
         rows.take(limit).forEach { item ->
             val metadata = item.optJSONObject("metadata") ?: JSONObject()
@@ -559,13 +556,15 @@ internal fun MihomoSettings() {
                         enabled = !loading,
                         style = DshaButtonStyle.Danger,
                     ) {
-                        Text("断开")
+                        DshaButtonLabel("断开")
                     }
                 }
             }
         }
         if (rows.size > limit)
-            DshaButton(style = DshaButtonStyle.Plain, onClick = { limit += 40 }) { Text("显示更多") }
+            DshaButton(style = DshaButtonStyle.Plain, onClick = { limit += 40 }) {
+                DshaButtonLabel("显示更多")
+            }
     }
     val type = add
     if (type in setOf("url", "file", "text")) {
@@ -579,24 +578,16 @@ internal fun MihomoSettings() {
                 fileYaml = ""
             },
         ) {
-            OutlinedTextField(
-                name,
-                { name = it },
-                label = { Text("配置名称") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            DshaInputField("配置名称", name, { name = it })
             if (type != "file")
-                OutlinedTextField(
+                DshaInputField(
+                    if (type == "url") "HTTPS 订阅地址" else "配置 YAML",
                     content,
                     { content = it },
-                    label = { Text(if (type == "url") "HTTPS 订阅地址" else "配置 YAML") },
-                    visualTransformation =
-                        if (type == "url") PasswordVisualTransformation()
-                        else UprightSymbols.transformation,
-                    singleLine = type == "url",
+                    lines = if (type == "url") 1 else 3,
                     maxLines = if (type == "url") 1 else 9,
-                    modifier = Modifier.fillMaxWidth(),
+                    secret = type == "url",
+                    code = type != "url",
                 )
             DshaButton(
                 enabled = !loading && name.isNotBlank() && content.isNotBlank(),
@@ -612,7 +603,7 @@ internal fun MihomoSettings() {
                     }
                 },
             ) {
-                Text("导入")
+                DshaButtonLabel("导入")
             }
             if (status.isNotBlank())
                 Text(status, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
@@ -621,14 +612,7 @@ internal fun MihomoSettings() {
     editing?.let { profile ->
         var yaml by remember(profile.id) { mutableStateOf(profile.yaml) }
         WhaleSheet("编辑 ${profile.name}", "保存后重载正在使用的配置", { editing = null }) {
-            OutlinedTextField(
-                yaml,
-                { yaml = it },
-                label = { Text("配置 YAML") },
-                modifier = Modifier.fillMaxWidth(),
-                maxLines = 11,
-                visualTransformation = UprightSymbols.transformation,
-            )
+            DshaInputField("配置 YAML", yaml, { yaml = it }, lines = 3, maxLines = 11, code = true)
             DshaButton(
                 enabled = !loading,
                 onClick = {
@@ -638,7 +622,7 @@ internal fun MihomoSettings() {
                     }
                 },
             ) {
-                Text("保存")
+                DshaButtonLabel("保存")
             }
             if (status.isNotBlank())
                 Text(status, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
@@ -655,7 +639,7 @@ internal fun MihomoSettings() {
                     }
                 },
             ) {
-                Text("删除配置")
+                DshaButtonLabel("删除配置")
             }
         }
     }
@@ -670,7 +654,7 @@ internal fun MihomoSettings() {
                     }
                 },
             ) {
-                Text("删除规则")
+                DshaButtonLabel("删除规则")
             }
             if (status.isNotBlank())
                 Text(status, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
@@ -694,15 +678,13 @@ internal fun MihomoSettings() {
                 ruleType = it
             }
             if (ruleType != "MATCH")
-                OutlinedTextField(
+                DshaInputField(
+                    "规则内容",
                     value,
                     { value = it },
-                    label = { Text("规则内容") },
-                    singleLine = true,
-                    placeholder = {
-                        Text(if (ruleType.startsWith("IP-CIDR")) "192.0.2.0/24" else "example.com")
-                    },
-                    modifier = Modifier.fillMaxWidth(),
+                    code = true,
+                    placeholder =
+                        if (ruleType.startsWith("IP-CIDR")) "192.0.2.0/24" else "example.com",
                 )
             ProxyRulePicker("代理策略", target, ruleTargets.map { it to it }) { target = it }
             if (ruleType in noResolveRuleTypes)
@@ -716,7 +698,7 @@ internal fun MihomoSettings() {
                     }
                 },
             ) {
-                Text("保存规则")
+                DshaButtonLabel("保存规则")
             }
             if (status.isNotBlank())
                 Text(status, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
@@ -738,7 +720,12 @@ private fun ProxyRulePicker(
         toggleAnchor = true,
         anchor = {
             DshaButton(style = DshaButtonStyle.Plain, onClick = { expanded = !expanded }) {
-                Text("$label · $chosen ▾")
+                Text(
+                    "$label · $chosen ▾",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
             }
         },
     ) {

@@ -1,0 +1,334 @@
+{
+  "autoglm-phone": {
+    "capabilities": {
+      "chat": true,
+      "vision": true
+    },
+    "context_window": 20000,
+    "labels": []
+  },
+  "cogvideox-3": {
+    "capabilities": {},
+    "labels": [
+      "视频生成"
+    ]
+  },
+  "cogvideox-flash": {
+    "capabilities": {},
+    "labels": []
+  },
+  "cogview-3-flash": {
+    "capabilities": {},
+    "labels": []
+  },
+  "cogview-4": {
+    "capabilities": {
+      "image_generation": true
+    },
+    "labels": []
+  },
+  "embedding-2": {
+    "capabilities": {},
+    "context_window": 8000,
+    "labels": [
+      "向量嵌入"
+    ]
+  },
+  "embedding-3": {
+    "capabilities": {},
+    "context_window": 8000,
+    "labels": [
+      "向量嵌入"
+    ]
+  },
+  "glm-4-flash-250414": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ]
+  },
+  "glm-4-flashx-250414": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ]
+  },
+  "glm-4-long": {
+    "capabilities": {
+      "chat": true
+    },
+    "context_window": 1000000,
+    "labels": []
+  },
+  "glm-4-voice": {
+    "capabilities": {},
+    "labels": []
+  },
+  "glm-4.1v-thinking-flash": {
+    "capabilities": {},
+    "context_window": 64000,
+    "labels": []
+  },
+  "glm-4.1v-thinking-flashx": {
+    "capabilities": {
+      "chat": true,
+      "vision": true
+    },
+    "context_window": 64000,
+    "labels": []
+  },
+  "glm-4.5": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ]
+  },
+  "glm-4.5-air": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ]
+  },
+  "glm-4.5-airx": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 128000,
+    "labels": [
+      "结构化输出"
+    ]
+  },
+  "glm-4.5-flash": {
+    "capabilities": {},
+    "context_window": 128000,
+    "labels": []
+  },
+  "glm-4.6": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "结构化输出"
+    ]
+  },
+  "glm-4.6v": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true,
+      "vision": true
+    },
+    "context_window": 128000,
+    "labels": []
+  },
+  "glm-4.6v-flash": {
+    "capabilities": {},
+    "context_window": 128000,
+    "labels": []
+  },
+  "glm-4.7": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "glm-4.7-flash": {
+    "capabilities": {},
+    "context_window": 200000,
+    "labels": []
+  },
+  "glm-4.7-flashx": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "glm-5": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "glm-5-turbo": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "glm-5.1": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 200000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "glm-5.2": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 1000000,
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "glm-5.3": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true
+    },
+    "context_window": 1000000,
+    "effort": {
+      "supported_levels": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "glm-5.3-flash": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true,
+      "vision": true
+    },
+    "context_window": 1000000,
+    "effort": {
+      "supported_levels": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "glm-5.3-flashx": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true,
+      "vision": true
+    },
+    "context_window": 1000000,
+    "effort": {
+      "supported_levels": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "glm-5.3-flashx-legal": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true,
+      "vision": true
+    },
+    "context_window": 1000000,
+    "effort": {
+      "supported_levels": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "labels": [
+      "推理",
+      "结构化输出"
+    ]
+  },
+  "glm-5v-turbo": {
+    "capabilities": {
+      "chat": true,
+      "tool_calling": true,
+      "vision": true
+    },
+    "context_window": 200000,
+    "labels": []
+  },
+  "glm-asr-2512": {
+    "capabilities": {
+      "transcription": true
+    },
+    "labels": []
+  },
+  "glm-image": {
+    "capabilities": {
+      "image_generation": true
+    },
+    "labels": []
+  },
+  "glm-ocr": {
+    "capabilities": {},
+    "labels": [
+      "文档识别"
+    ]
+  },
+  "glm-realtime": {
+    "capabilities": {},
+    "labels": []
+  },
+  "glm-tts": {
+    "capabilities": {
+      "speech": true
+    },
+    "labels": []
+  },
+  "glm-tts-clone": {
+    "capabilities": {},
+    "labels": []
+  }
+}

@@ -20,6 +20,7 @@ internal fun ToolbarMenuAnchor(
     modifier: Modifier = Modifier,
     framed: Boolean = true,
     openOnPress: (() -> Unit)? = null,
+    onOpen: (() -> Unit)? = openOnPress,
     anchor: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) =
@@ -30,7 +31,9 @@ internal fun ToolbarMenuAnchor(
         modifier,
         framed = framed,
         openOnPress = openOnPress,
+        onOpen = onOpen,
         toggleAnchor = true,
+        restoreIcon = framed,
         anchor = anchor,
         content = content,
     )

@@ -4,6 +4,8 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,82 +17,56 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 
-internal data class EffortStop(val value: String, val title: String, val detail: String)
+internal val effortStops = ApiModels.get(ApiModels.FLASH).stops(child = false)
 
-internal val effortStops =
-    listOf(
-        EffortStop("low", "Low", "轻量思考"),
-        EffortStop("high", "High", "深入思考"),
-        EffortStop("max", "Max", "最高思考强度"),
-        EffortStop("ultra", "Ultra", "主智能体 Max · 可启动子智能体"),
-    )
+internal fun normalizeEffort(
+    value: String,
+    child: Boolean = false,
+    model: String = ApiModels.FLASH,
+): String = (ApiModels.find(model) ?: ApiModels.get(ApiModels.FLASH)).normalizeEffort(value, child)
 
-internal fun normalizeEffort(value: String, child: Boolean = false): String =
-    when (value) {
-        "medium" -> "high"
-        "ultra" -> if (child) "max" else "ultra"
-        "low",
-        "high",
-        "max" -> value
-        else -> "low"
-    }
-
-/** Both islands share a spring: the root moves up and recedes as its child appears. */
 @Composable
 internal fun ReasoningCard(c: Conversation, modifier: Modifier) {
-    var child by remember(c.id) { mutableStateOf(false) }
-    val depth by
-        animateFloatAsState(if (child) 1f else 0f, spring(.86f, 420f), label = "model-depth")
-    val shape = ContinuousShape(18.dp)
-    Box(modifier.testTag("reasoning-panel").padding(top = (14f * depth.coerceIn(0f, 1f)).dp)) {
-        Box(
-            Modifier.fillMaxWidth()
-                .graphicsLayer {
-                    scaleX = 1f - depth * .045f
-                    scaleY = 1f - depth * .045f
-                    translationY = -depth * 14.dp.toPx()
-                }
-                .clip(shape)
-                .then(if (child) Modifier.clearAndSetSemantics {} else Modifier)
-                .testTag("root-model-panel"),
-        ) {
-            Box(Modifier.graphicsLayer { alpha = (1f - depth).coerceIn(0f, 1f) }) {
-                ModelEffortBody(c, false, enabled = !child, showChildren = { child = true })
-            }
-        }
-        if (child || depth > .001f)
-            GlassCard(
-                Modifier.fillMaxWidth()
-                    .graphicsLayer {
-                        alpha = depth.coerceIn(0f, 1f)
-                        scaleX = .96f + depth * .04f
-                        scaleY = .96f + depth * .04f
-                        translationY = (1f - depth) * 6.dp.toPx()
-                    }
-                    .floatingIslandShadow(shape) { depth.coerceIn(0f, 1f) }
-                    .then(if (!child) Modifier.clearAndSetSemantics {} else Modifier)
-                    .testTag("child-model-panel"),
-            ) {
-                ModelEffortBody(c, true, enabled = child, back = { child = false })
-            }
+    Box(
+        modifier
+            .animateContentSize(
+                animationSpec = spring(dampingRatio = .82f, stiffness = 420f),
+                alignment = Alignment.BottomCenter,
+            )
+            .testTag("reasoning-panel"),
+    ) {
+        Box(Modifier.testTag("root-model-panel")) { ModelEffortBody(c) }
     }
 }
 
 @Composable
-private fun ModelEffortBody(
-    c: Conversation,
-    child: Boolean,
-    enabled: Boolean = true,
-    showChildren: () -> Unit = {},
-    back: () -> Unit = {},
-) {
+private fun ModelEffortBody(c: Conversation) {
+    val enabled = true
     val haptics = rememberUiHaptics()
-    val stops = if (child) effortStops.take(3) else effortStops
-    val effort = if (child) c.childEffort else c.effort
-    val model = if (child) c.childModel else c.model
-    var previewIndex by remember(c.id, child) { mutableStateOf<Int?>(null) }
+    val models = AssistantState.chatRows
+    val current = AssistantState.policy.main(c.model, c.modelConnection)
+    val model = current?.model ?: ApiModels.find(c.model) ?: ApiModels.get(ApiModels.FLASH)
+    val stops = model.stops(false)
+    val effort = model.normalizeEffort(c.effort)
+    val speed = model.speed(c.speed)
+    var previewIndex by
+        remember(c.id, c.modelConnection, model.id, stops) { mutableStateOf<Int?>(null) }
     val index = previewIndex ?: stops.indexOfFirst { it.value == effort }.coerceAtLeast(0)
     var modelExpanded by remember { mutableStateOf(false) }
+    val tracking = if (enabled) LocalCarriedMenu.current else null
+    val toggleModels = { modelExpanded = !modelExpanded }
+    fun selectModel(row: ConnectedModel) {
+        val value = row.model
+        c.speed =
+            if (c.model == value.id && c.modelConnection == row.connection.id)
+                value.speed(c.speed).id
+            else ApiSpeed.STANDARD.id
+        c.model = value.id
+        c.modelConnection = row.connection.id
+        c.effort = value.normalizeEffort(c.effort)
+        AssistantState.persist()
+        modelExpanded = false
+    }
     val accent = composerEffortColor(stops[index].value)
     Column(
         Modifier.fillMaxWidth()
@@ -102,19 +78,27 @@ private fun ModelEffortBody(
             Modifier.fillMaxWidth().heightIn(min = 46.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.width(36.dp)) {
-                if (child)
-                    IconButton(
-                        onClick = {
-                            haptics.perform(UiHaptic.Selection)
-                            modelExpanded = false
-                            back()
-                        },
-                        enabled = enabled,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(AppIcons.ArrowBack, "返回主智能体设置", Modifier.size(20.dp), tint = WhaleInk)
+            Row(
+                Modifier.width(54.dp),
+            ) {
+                if (model.provider == ApiProvider.OPENAI || model.speeds.size > 1) {
+                    key(c.id, c.modelConnection, model.id) {
+                        ModelSpeedButton(
+                            speed = speed,
+                            supported = model.speeds,
+                            accent = accent,
+                            tracking = tracking,
+                            enabled = enabled,
+                        ) {
+                            val next = nextApiSpeed(model.speed(c.speed), model.speeds)
+                            if (next.id != c.speed) {
+                                c.speed = next.id
+                                AssistantState.persist()
+                            }
+                            next
+                        }
                     }
+                }
             }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
@@ -123,27 +107,29 @@ private fun ModelEffortBody(
                     fontSize = 18.sp,
                     lineHeight = 22.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier =
-                        Modifier.testTag(if (child) "child-effort-title" else "effort-title"),
+                    modifier = Modifier.testTag("effort-title"),
                 )
                 Row(
-                    Modifier.clip(ContinuousShape(6.dp))
+                    Modifier.menuPickTarget(
+                            tracking,
+                            remember { Any() },
+                            dwell = true,
+                            onPick = toggleModels,
+                        )
+                        .clip(ContinuousShape(6.dp))
                         .clickable(enabled = enabled) {
                             haptics.perform(UiHaptic.Selection)
-                            modelExpanded = !modelExpanded
+                            toggleModels()
                         }
                         .padding(horizontal = 2.dp)
-                        .semantics { contentDescription = if (child) "选择子智能体模型" else "选择模型" },
+                        .semantics { contentDescription = "选择模型" },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        if (model == "deepseek-flash") "DeepSeek Flash" else "DeepSeek Pro",
+                    ModelName(
+                        model.title,
+                        Modifier.weight(1f, fill = false),
+                        style = PrismTypography.caption.copy(fontSize = 12.sp, lineHeight = 18.sp),
                         color = WhaleMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
                     Icon(
                         if (modelExpanded) AppIcons.ExpandMore else AppIcons.ChevronRight,
@@ -153,56 +139,89 @@ private fun ModelEffortBody(
                     )
                 }
             }
-            if (child) Spacer(Modifier.width(36.dp))
-            else
-                IconButton(
-                    onClick = {
-                        haptics.perform(UiHaptic.Selection)
-                        modelExpanded = false
-                        showChildren()
-                    },
-                    enabled = enabled,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(AppIcons.Agents, "子智能体模型与强度", Modifier.size(20.dp), tint = WhaleInk)
-                }
+            Spacer(Modifier.width(54.dp))
         }
-        if (modelExpanded)
-            Column(Modifier.fillMaxWidth()) {
-                listOf("deepseek-flash" to "DeepSeek Flash", "deepseek-v4-pro" to "DeepSeek Pro")
-                    .forEach { (value, label) ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .height(40.dp)
-                                .clip(ContinuousShape(10.dp))
-                                .background(if (model == value) WhaleTint else Color.Transparent)
-                                .clickable(enabled = enabled) {
-                                    if (model != value) haptics.perform(UiHaptic.Selection)
-                                    if (child) c.childModel = value else c.model = value
-                                    AssistantState.persist()
-                                    modelExpanded = false
-                                }
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+        if (modelExpanded) {
+            if (models.isEmpty()) {
+                Text(
+                    "请在「Agent 行为 → 主 Agent」中允许模型",
+                    Modifier.padding(10.dp),
+                    color = WhaleMuted,
+                    fontSize = 12.sp,
+                )
+            } else {
+                val duplicatedIds =
+                    remember(models) {
+                        models.groupingBy { it.model.id }.eachCount().filterValues { it > 1 }.keys
+                    }
+                LazyColumn(
+                    Modifier.fillMaxWidth()
+                        .height((40 * models.size.coerceAtMost(MAX_VISIBLE_MODELS)).dp)
+                        .testTag("model-list"),
+                    userScrollEnabled = enabled,
+                ) {
+                    items(models, key = { it.ref }) { option ->
+                        ModelOption(
+                            if (option.model.id in duplicatedIds) option.label
+                            else option.model.title,
+                            current?.ref == option.ref,
+                            accent,
+                            enabled,
+                            tracking,
                         ) {
-                            Text(label, Modifier.weight(1f), color = WhaleInk, fontSize = 13.sp)
-                            if (model == value)
-                                Icon(AppIcons.Check, null, Modifier.size(17.dp), tint = accent)
+                            selectModel(option)
                         }
                     }
+                }
             }
-        EffortRail(
-            stops.indexOfFirst { it.value == effort }.coerceAtLeast(0),
-            { previewIndex = it },
-            {
-                previewIndex = null
-                if (child) c.childEffort = stops[it].value else c.effort = stops[it].value
-                AssistantState.persist()
-            },
-            { previewIndex = null },
-            Modifier.fillMaxWidth().height(48.dp),
-            stops,
-            enabled = enabled,
+        }
+        key(model.id) {
+            EffortRail(
+                stops.indexOfFirst { it.value == effort }.coerceAtLeast(0),
+                { previewIndex = it },
+                {
+                    previewIndex = null
+                    c.effort = stops[it].value
+                    AssistantState.persist()
+                },
+                { previewIndex = null },
+                Modifier.fillMaxWidth().height(48.dp),
+                stops,
+                enabled = enabled,
+                speed = speed,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelOption(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    enabled: Boolean,
+    tracking: PressMenuTracking?,
+    choose: () -> Unit,
+) {
+    val haptics = rememberUiHaptics()
+    Row(
+        Modifier.fillMaxWidth()
+            .height(40.dp)
+            .menuPickTarget(tracking, remember(label) { Any() }, onPick = choose)
+            .clip(ContinuousShape(10.dp))
+            .background(if (selected) WhaleTint else Color.Transparent)
+            .clickable(enabled = enabled) {
+                if (!selected) haptics.perform(UiHaptic.Selection)
+                choose()
+            }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ModelName(
+            label,
+            Modifier.weight(1f),
+            style = PrismTypography.callout.copy(fontSize = 13.sp),
         )
+        if (selected) SelectedMenuMark(19.dp)
     }
 }

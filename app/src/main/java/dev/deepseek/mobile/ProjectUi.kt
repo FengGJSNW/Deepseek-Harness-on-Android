@@ -14,15 +14,7 @@ internal fun ProjectNameDialog(
 ) {
     var title by remember { mutableStateOf(project?.title.orEmpty()) }
     WhaleSheet(if (project == null) "新建项目" else "项目名称", close = close) {
-        OutlinedTextField(
-            title,
-            { title = it },
-            label = { Text("项目名称") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = ContinuousShape(14.dp),
-            visualTransformation = UprightSymbols.transformation,
-        )
+        DshaInputField("项目名称", title, { title = it })
         DshaButton(
             onClick = {
                 runCatching {
@@ -39,7 +31,7 @@ internal fun ProjectNameDialog(
             modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
             shape = ContinuousShape(14.dp),
         ) {
-            Text("保存")
+            DshaButtonLabel("保存")
         }
     }
 }
@@ -79,7 +71,7 @@ internal fun ProjectActions(
         GlassMenuRow(AppIcons.Edit, "项目名称") {
             pick { page = "rename" }
         }
-        GlassMenuDivider()
+        GlassMenuGap()
         GlassMenuRow(AppIcons.Close, "删除项目", tint = DshaSurface.danger) {
             pick { page = "delete" }
         }
@@ -98,7 +90,7 @@ internal fun ProjectActions(
                             .onFailure { AssistantState.error = it.message.orEmpty() }
                     },
                 ) {
-                    Text("删除项目")
+                    DshaButtonLabel("删除项目")
                 }
             }
     }

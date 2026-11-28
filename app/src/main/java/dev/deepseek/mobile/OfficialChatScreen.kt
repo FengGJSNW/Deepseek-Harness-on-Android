@@ -28,7 +28,6 @@ internal fun ColumnScope.OfficialChatScreen(cardAside: State<Boolean>, backdrop:
     val snapshot = chat.snapshot
     var draft by rememberSaveable { mutableStateOf("") }
     var preview by rememberDraftPreview()
-    LaunchedEffect(draft.isBlank()) { if (draft.isBlank()) preview = false }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val jobs = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -119,7 +118,7 @@ internal fun ColumnScope.OfficialChatScreen(cardAside: State<Boolean>, backdrop:
                             maxLines = 2,
                         )
                         DshaTextButton(onClick = { chat.retry(context) }) {
-                            Text("重试", fontSize = 12.sp)
+                            DshaButtonLabel("重试", fontSize = 12.sp)
                         }
                     }
                 ComposerFrame {
@@ -159,14 +158,15 @@ internal fun ColumnScope.OfficialChatScreen(cardAside: State<Boolean>, backdrop:
                                             overflow = TextOverflow.Ellipsis,
                                             fontSize = 11.sp,
                                         )
-                                        IconButton(
+                                        DshaIconButton(
+                                            label = "移除官方附件 ${file.name}",
                                             onClick = { chat.attachments.remove(file) },
                                             enabled = !chat.sending,
-                                            modifier = Modifier.size(30.dp),
+                                            size = 44.dp,
                                         ) {
                                             Icon(
                                                 AppIcons.Close,
-                                                "移除官方附件 ${file.name}",
+                                                null,
                                                 Modifier.size(13.dp),
                                                 tint = WhaleMuted,
                                             )
@@ -205,7 +205,7 @@ internal fun ColumnScope.OfficialChatScreen(cardAside: State<Boolean>, backdrop:
                             chat.toggleMode("search")
                         }
                         Spacer(Modifier.weight(1f))
-                        MarkdownPreviewToggle(preview, draft.isNotBlank()) { preview = it }
+                        MarkdownPreviewToggle(preview) { preview = it }
                         ToolbarButton(
                             AppIcons.Paperclip,
                             "添加官方附件",
@@ -313,6 +313,7 @@ internal fun ColumnScope.OfficialChatScreen(cardAside: State<Boolean>, backdrop:
                                 ChatMessage(
                                     ChatEntry(message.role, message.text),
                                     showHeader = false,
+                                    onUserTextExpand = { followTail = false },
                                 )
                         }
                     }

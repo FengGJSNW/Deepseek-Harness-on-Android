@@ -37,6 +37,36 @@ class HtmlPreviewTest {
     }
 
     @Test
+    fun opensPublishedNodeSiteFromWork() {
+        val args = androidx.test.platform.app.InstrumentationRegistry.getArguments()
+        val id = args.getString("nodePreviewId").orEmpty()
+        assumeTrue(id.isNotBlank())
+        val file = AttachmentStore(ui.activity).get(id)
+        assertEquals("node-preview.html", file.name)
+        val session = AssistantState.sessions.single { it.id == file.sessionId }
+        val run = java.util.UUID.fromString(args.getString("nodePreviewRun")).toString()
+        val fixture = org.json.JSONObject(java.io.File(ui.activity.cacheDir,
+            "luna-qa/runs/$run/dev-node_web-session.json").readText())
+        assertEquals(fixture.getString("sessionId"), session.id)
+        assertEquals(fixture.getString("taskId"), file.sourceTask)
+        ui.runOnUiThread {
+            AssistantState.select(session.id)
+            WorkspaceState.open(WorkspaceTab.Files)
+        }
+        val attachment = hasText(file.name) and !hasAnyAncestor(hasTestTag("workspace-tabs"))
+        ui.waitUntil(10000) { ui.onAllNodes(attachment).fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodes(attachment).onFirst().performClick()
+        ui.onNodeWithTag("workspace-html").assertIsDisplayed()
+        expectJs("location.host", "\"preview-$id.dsha.invalid\"")
+        expectJs("document.querySelectorAll('#results .card').length", "48")
+        expectJs("(()=>{const q=document.getElementById('search');q.value='keyboard';q.dispatchEvent(new Event('input'));return document.getElementById('count').textContent})()", "\"4 notes\"")
+        expectJs("document.querySelector('#results a').click(); true", "true")
+        expectJs("!document.querySelector('#detail').hidden && document.querySelector('#detail h2').textContent.includes('Keyboard')", "true")
+        expectJs("document.querySelector('#detail a').click(); true", "true")
+        expectJs("!document.querySelector('#home').hidden", "true")
+    }
+
+    @Test
     fun opensInteractiveHtmlFromMessagesAndFilesWithoutDuplicateTabs() {
         val store = AttachmentStore(ui.activity)
         val session = AssistantState.selectedId

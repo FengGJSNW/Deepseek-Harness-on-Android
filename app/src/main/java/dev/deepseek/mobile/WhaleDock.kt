@@ -1,5 +1,6 @@
 package dev.deepseek.mobile
 
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -7,16 +8,42 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+
+// The prediction pill is a separate support surface from the movable tool shelf.
+internal val LocalWhalePredictionStep = compositionLocalOf<MutableState<Rect>?> { null }
+internal val LocalWhaleActionSteps = compositionLocalOf<MutableState<List<Rect>>?> { null }
+
+/**
+ * Each pill is a separate surface: a narrow upper action must not create a wide invisible ledge.
+ */
+internal fun whaleActionSupportRise(
+    surfaces: List<Rect>,
+    trackBottom: Float,
+    bodyLeft: Float,
+    bodySize: Float,
+    lipOverlap: Float,
+): Float {
+    var rise = 0f
+    for (surface in surfaces) {
+        if (!surface.isEmpty && bodyLeft < surface.right && bodyLeft + bodySize > surface.left)
+            rise = maxOf(rise, trackBottom - surface.top - lipOverlap)
+    }
+    return rise
+}
 
 private class DragBounds {
     var maxY = 0f
@@ -66,7 +93,15 @@ private fun WhaleDockContent(
     onDetails: () -> Unit = {},
 ) {
     val density = LocalDensity.current
-    Box(Modifier.fillMaxSize()) {
+    var track by remember { mutableStateOf(Rect.Zero) }
+    val step = LocalWhaleStep.current?.value ?: Rect.Zero
+    val predictionStep = LocalWhalePredictionStep.current?.value ?: Rect.Zero
+    val actionSteps = LocalWhaleActionSteps.current?.value.orEmpty()
+    Box(
+        Modifier.fillMaxSize().onGloballyPositioned {
+            track = Rect(it.positionInRoot(), it.size.toSize())
+        },
+    ) {
         val bodySize = with(density) { UiTuning.PetSize.dp.toPx() }
         val homeX =
             (width - bodySize - with(density) { UiTuning.PetEndInset.toPx() }).coerceAtLeast(0f)
@@ -107,14 +142,25 @@ private fun WhaleDockContent(
                         .roundToInt()
                 }
             }
-        val patrolCompression = remember(motion) { { motion.squish.value } }
+        val surfaces =
+            remember(step, predictionStep, actionSteps) {
+                (actionSteps + listOf(step, predictionStep)).filterNot { it.isEmpty }
+            }
+        val flight = rememberWhaleStep(surfaces, track, homeX, travelX, bodySize, motion)
+        val supportHeight = { flight.height * density.density }
+        val patrolCompression = {
+            if (flight.airborne) flight.compression
+            else maxOf(flight.compression, motion.squish.value)
+        }
         Box(
             Modifier.align(Alignment.BottomStart).offset {
                 val bodyX = homeX + motion.shownX.coerceIn(-travelX, 0f)
                 val widgetX = bodyX - if (bubbleOnRight) 0f else widgetWidth - bodySize
                 IntOffset(
                     widgetX.roundToInt(),
-                    motion.shownY.coerceIn(-maxDragY(), 0f).roundToInt(),
+                    (if (motion.dragging) motion.shownY else minOf(motion.shownY, -supportHeight()))
+                        .coerceIn(-maxDragY(), 0f)
+                        .roundToInt(),
                 )
             },
         ) {
@@ -152,7 +198,7 @@ private fun WhaleDockContent(
                         .pointerInput(travelX) {
                             detectDragGestures(
                                 onDragStart = {
-                                    motion.startDrag()
+                                    motion.startDrag(supportHeight())
                                     WhaleCompanion.react("wave", "轻点拎，我自己会走啦。")
                                 },
                                 onDragEnd = { scope.launch { motion.releaseDrag() } },

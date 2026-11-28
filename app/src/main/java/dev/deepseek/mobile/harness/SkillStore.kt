@@ -17,6 +17,9 @@ internal data class InstalledSkill(
     val projectId: String,
     val enabled: Boolean,
 ) {
+    val builtin: Boolean
+        get() = id.startsWith("builtin:")
+
     fun json() =
         JSONObject()
             .put("id", id)
@@ -30,8 +33,28 @@ internal class SkillStore(context: Context) {
     private val assets = context.assets
     private val root = File(context.filesDir, "harness/skills").apply { mkdirs() }
 
+    private val builtins = BuiltinSkills(assets, File(root, ".builtin-state.json"))
+    private var builtinLoadError: String? = null
+
     @Synchronized
-    fun list(): List<InstalledSkill> =
+    fun list(): List<InstalledSkill> {
+        val installed = installed()
+        val overrides = installed.filter { it.projectId.isBlank() }.map { it.name }.toSet()
+        val bundled =
+            try {
+                builtins.list().also { builtinLoadError = null }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                builtinLoadError = "内置技能读取失败，可尝试恢复内置；自定义技能仍可使用。"
+                emptyList()
+            }
+        return (installed + bundled.filterNot { it.name in overrides }).sortedBy { it.name }
+    }
+
+    @Synchronized fun builtinIssue(): String? = builtinLoadError
+
+    private fun installed(): List<InstalledSkill> =
         root
             .listFiles()
             .orEmpty()
@@ -74,7 +97,7 @@ internal class SkillStore(context: Context) {
             "技能名称应为小写字母、数字和连字符"
         }
         require(description.length in 1..1024) { "技能说明须为 1 至 1024 字符" }
-        val installed = list()
+        val installed = installed()
         check(installed.size < 100) { "最多安装 100 个技能" }
         check(installed.none { it.name == name && it.projectId == projectId }) { "该范围已安装 $name" }
         val skill =
@@ -98,31 +121,37 @@ internal class SkillStore(context: Context) {
     @Synchronized
     fun enable(id: String, enabled: Boolean) {
         val skill = list().first { it.id == id }
-        save(File(root, "$id/manifest.json"), skill.copy(enabled = enabled))
+        if (skill.builtin) builtins.enable(id, enabled)
+        else save(File(root, "$id/manifest.json"), skill.copy(enabled = enabled))
     }
 
     @Synchronized
     fun remove(id: String) {
         require(list().any { it.id == id })
-        check(File(root, id).deleteRecursively()) { "删除技能失败" }
+        if (id.startsWith("builtin:")) builtins.remove(id)
+        else check(File(root, id).deleteRecursively()) { "删除技能失败" }
     }
 
-    private fun visible(projectId: String) =
+    @Synchronized fun restoreBuiltins() = builtins.restore()
+
+    private fun scopedSkills(projectId: String) =
         list()
             .filter {
-                it.enabled && (it.projectId.isBlank() || it.projectId == projectId)
+                it.projectId.isBlank() || it.projectId == projectId
             }
             .sortedByDescending { it.projectId.isNotBlank() }
             .distinctBy { it.name }
 
     fun catalog(projectId: String, allowed: (String) -> Boolean): JSONArray {
-        val installed = visible(projectId)
+        val selected = scopedSkills(projectId)
+        val installed = selected.filter { it.enabled }
         val guides =
-            BuiltinToolGuides.catalog.map { guide ->
-                installed.firstOrNull { it.name == guide.name } ?: guide
+            BuiltinToolGuides.catalog.mapNotNull { guide ->
+                val replacement = selected.firstOrNull { it.name == guide.name }
+                if (replacement == null) guide else replacement.takeIf { it.enabled }
             }
         return JSONArray(
-            (guides + installed)
+            (guides + installed.filterNot { it.builtin } + installed.filter { it.builtin })
                 .distinctBy { it.name }
                 .filter { allowed(it.name) }
                 .take(30)
@@ -134,15 +163,20 @@ internal class SkillStore(context: Context) {
 
     @Synchronized
     fun read(projectId: String, name: String, path: String, offset: Int): JSONObject {
-        val skill = visible(projectId).firstOrNull { it.name == name }
-        if (skill != null) return readFile(skill.id, path, offset)
+        val skill = scopedSkills(projectId).firstOrNull { it.name == name }
+        if (skill != null) {
+            require(skill.enabled) { "此技能已禁用" }
+            return if (skill.builtin) builtins.read(skill.id, path, offset)
+            else readFile(skill.id, path, offset)
+        }
         return BuiltinToolGuides.read(assets, name, path, offset)
     }
 
     @Synchronized
     fun preview(id: String): String {
         require(list().any { it.id == id })
-        return File(root, "$id/files/SKILL.md").readText()
+        return if (id.startsWith("builtin:")) builtins.preview(id)
+        else File(root, "$id/files/SKILL.md").readText()
     }
 
     private fun readFile(id: String, path: String, offset: Int): JSONObject {

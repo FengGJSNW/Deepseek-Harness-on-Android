@@ -33,6 +33,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -70,6 +71,33 @@ class AgentService : Service() {
     @Volatile private var generation = 0L
     private var question: CompletableDeferred<String>? = null
     private lateinit var keys: KeyStore
+    internal var openModelConnection: (ApiCredential, String, Int, Boolean) -> HttpURLConnection =
+        ApiCredential::open
+    private val modelConnections by lazy { ModelConnections(this) }
+    private val credentialLock = Mutex()
+    private val bulkProbes = androidx.compose.runtime.mutableStateMapOf<String, ProbeProgress>()
+
+    internal fun probeProgress(id: String) = bulkProbes[id]
+
+    internal fun finishCurrentProbe(id: String) {
+        bulkProbes[id]?.let { bulkProbes[id] = it.copy(stopping = true) }
+    }
+
+    private val credentialMethods =
+        setOf(
+            "list_keys",
+            "save_key",
+            "update_key",
+            "delete_key",
+            "clear_key",
+            "test_connection",
+            "sync_models",
+            "save_connection",
+            "edit_connection",
+            "model_setting",
+            "probe_model",
+            "probe_connection",
+        )
     @Volatile private var credentialRevision = 0L
     private var balanceAttemptAt = -60000L
     private lateinit var floating: FloatingControl
@@ -94,11 +122,34 @@ class AgentService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private var backupStartupDeferred = false
+
     override fun onCreate() {
         super.onCreate()
+        if (!BackupStartup.ready) {
+            // A sticky service restart must not race cold-start file replacement. Fulfil the
+            // foreground deadline, then let the activity start this service after the gate opens.
+            backupStartupDeferred = true
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(
+                    NotificationChannel("agent", "手机助手运行状态", NotificationManager.IMPORTANCE_LOW),
+                )
+            val waiting =
+                Notification.Builder(this, "agent")
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle("DSHA")
+                    .setContentText("正在检查或恢复本机备份")
+                    .build()
+            if (Build.VERSION.SDK_INT >= 34)
+                startForeground(1, waiting, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(1, waiting)
+            stopSelf()
+            return
+        }
         current = this
         keys = KeyStore(this)
         AssistantState.initialize(this)
+        perform("list_keys")
         terminal = TerminalManager(this, ::reviewOperation, ::approveTerminal)
         terminal.connections.restoreSelected(
             dev.deepseek.mobile.terminal.TerminalLevel.of(AssistantState.current.terminalLevel),
@@ -313,6 +364,7 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (backupStartupDeferred) return START_NOT_STICKY
         intent?.getStringExtra("sessionId")?.let { AssistantState.select(it) }
         if (
             intent?.action in
@@ -358,6 +410,8 @@ class AgentService : Service() {
                 PendingIntent.FLAG_IMMUTABLE,
             )
         return Notification.Builder(this, "agent")
+            .setGroup("dsha.runtime")
+            .setGroupSummary(false)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("DSHA")
             .setContentText(text)
@@ -559,7 +613,10 @@ class AgentService : Service() {
             "browser_act",
             "browser_search",
             "browser_fetch",
-        ) + workflowPolicy.tools
+        ) +
+            workflowPolicy.tools +
+            ApiTool.methods +
+            setOf("schedule_worker", "start_worker", "release_worker")
     }
 
     inner class Bridge(private val engine: Long) {
@@ -571,6 +628,10 @@ class AgentService : Service() {
         @JavascriptInterface
         fun request(id: String, method: String, json: String) {
             if (engine != engineEpoch) return
+            if (method in credentialMethods) {
+                resolve(engine, id, null, "请在原生 API Key 设置中管理密钥")
+                return
+            }
             if (id.length > 100 || json.length > 12_000_000) {
                 resolve(engine, id, null, "请求过大")
                 return
@@ -631,20 +692,12 @@ class AgentService : Service() {
     private fun safeMessage(error: Exception): String {
         val value =
             when (error) {
-                is java.net.SocketTimeoutException -> "DeepSeek 响应超时，请检查网络后重新发送"
-                is java.net.UnknownHostException -> "无法连接 DeepSeek，请检查网络或 DNS 设置"
-                is java.net.ConnectException -> "无法连接 DeepSeek，请检查网络后重试"
+                is java.net.SocketTimeoutException -> "请求响应超时，请检查网络后重新发送"
+                is java.net.UnknownHostException -> "无法连接服务，请检查网络或 DNS 设置"
+                is java.net.ConnectException -> "无法连接服务，请检查网络后重试"
                 else -> error.message ?: "操作失败，请重试"
             }
-        val key =
-            try {
-                keys.read()
-            } catch (_: Exception) {
-                ""
-            }
-        return (if (key.isNotEmpty()) value.replace(key, "[密钥已隐藏]") else value)
-            .replace(Regex("sk-[A-Za-z0-9_-]{8,}"), "[密钥已隐藏]")
-            .take(600)
+        return value.replace(Regex("(?:sk-|xai-)[A-Za-z0-9_-]{8,}"), "[密钥已隐藏]").take(600)
     }
 
     /** Native UI operations keep API credentials out of the JavaScript runtime. */
@@ -688,6 +741,7 @@ class AgentService : Service() {
     enum class SendResult {
         QUEUED,
         MISSING_KEY,
+        NEEDS_VISION,
         NOT_READY,
         EMPTY,
         UNSUPPORTED,
@@ -700,18 +754,47 @@ class AgentService : Service() {
             return SendResult.NOT_READY
         }
         // The key store is authoritative; a delayed UI status event must not reroute Send.
-        AssistantState.configured = keys.configured()
+        val apiKeys =
+            try {
+                keys.list()
+            } catch (error: Exception) {
+                toast("无法读取 API Key：${safeMessage(error)}")
+                return SendResult.UNSUPPORTED
+            }
+        val policy = modelConnections.load(apiKeys)
+        AssistantState.policy = policy
+        val available = policy.models.filter { it.allows(Operation.CHAT) }
+        AssistantState.configured = available.isNotEmpty()
         if (!AssistantState.configured) return SendResult.MISSING_KEY
         if (text.isBlank() && c.images.isEmpty() && c.files.isEmpty()) return SendResult.EMPTY
+        val selected = policy.main(c.model, c.modelConnection)?.takeIf { it.visible }
+        val model = selected?.model
+        if (model == null) {
+            toast("请在模型选择中选择已启用的模型")
+            return SendResult.UNSUPPORTED
+        }
         // A new user turn is an explicit request to run. Old cancelled work stays cancelled.
         AssistantState.queuePaused = false
         c.updatedAt = System.currentTimeMillis()
-        if (c.model == "deepseek-v4-pro" && c.images.isNotEmpty()) {
-            toast("图片附件请切换至 Flash")
-            return SendResult.UNSUPPORTED
-        }
         val allowedSandboxes =
             sandboxes.records.value.filter { it.allows(c.id, c.projectId) }.map { it.id }.toSet()
+        val canProcessPhotosInSandbox =
+            c.workMode == WorkMode.EXECUTE &&
+                c.fileTools &&
+                allowedSandboxes.isNotEmpty() &&
+                selected.allows(Operation.TOOLS) &&
+                c.access !in setOf("none", "read")
+        if (
+            !model.vision &&
+                !canProcessPhotosInSandbox &&
+                c.images.isNotEmpty() &&
+                (policy.target(Operation.VISION) == null ||
+                    !selected.allows(Operation.TOOLS) ||
+                    c.workMode != WorkMode.EXECUTE)
+        ) {
+            toast("当前模型无法直接读图，请在设置 → Agent 行为中配置图片理解，或选择支持图片输入的模型")
+            return SendResult.NEEDS_VISION
+        }
         if (c.sandboxEnabled && allowedSandboxes.isEmpty()) {
             toast("请先在右侧工作区允许此会话访问至少一个 Sandbox")
             return SendResult.UNSUPPORTED
@@ -721,10 +804,8 @@ class AgentService : Service() {
                 sessionId = c.id,
                 text = text,
                 images = c.images.toList(),
-                model = c.model,
-                effort = c.effort,
-                childModel = c.childModel,
-                childEffort = c.childEffort,
+                model = model.id,
+                effort = model.normalizeEffort(c.effort),
                 access = c.access,
                 phoneTools = c.phoneTools,
                 fileTools = c.fileTools,
@@ -743,10 +824,18 @@ class AgentService : Service() {
                 sandboxOnly = c.sandboxEnabled,
                 projectId = c.projectId,
                 files = c.files.toList(),
-                browserProvider = ExperienceSettings.browserMode.key,
+                browserProvider = browserModeFor(apiKeys).key,
+                browserFetch =
+                    ServiceConnections(this).selected()?.let {
+                        it.optString("provider") == "deepseek" &&
+                            it.optString("address").endsWith("/search")
+                    } ?: true,
                 creatorMode = c.creatorMode,
                 workMode = c.workMode,
             )
+        t.apiKeys = apiKeys
+        t.speed = model.speed(c.speed)
+        t.modelConnection = selected.connection.id
         t.workPlan = c.workPlan
         val firstMessage = c.messages.isEmpty()
         if (firstMessage) c.title = ConversationTitles.initial(text, t.images.isNotEmpty())
@@ -770,8 +859,16 @@ class AgentService : Service() {
         scope.launch {
             try {
                 val reply =
-                    complete(
-                        ConversationTitles.request(task.text, task.images.size, task.files.size),
+                    measuredCompletion(
+                        task,
+                        "会话标题",
+                        ConversationTitles.request(
+                            task.text,
+                            task.images.size,
+                            task.files.size,
+                            BuiltinPrompts.text(this@AgentService, "title"),
+                            task.model,
+                        ),
                         requestId,
                         null,
                         timeoutMillis = 25_000,
@@ -779,21 +876,6 @@ class AgentService : Service() {
                 ensureActive()
                 // A response belongs to this session even if the user is now in another one.
                 if (AssistantState.sessions.none { it === conversation }) return@launch
-                reply.optJSONObject("usage")?.let { usage ->
-                    val tokens =
-                        usage
-                            .optInt(
-                                "total_tokens",
-                                usage.optInt("prompt_tokens") + usage.optInt("completion_tokens"),
-                            )
-                            .coerceAtLeast(0)
-                    conversation.usage =
-                        conversation.usage.copy(
-                            total = conversation.usage.total + tokens,
-                            requests = conversation.usage.requests + 1,
-                        )
-                    AssistantState.totalTokens += tokens
-                }
                 val title = ConversationTitles.result(reply)
                 ConversationTitles.apply(conversation, revision, title)
                 AssistantState.persist()
@@ -844,12 +926,169 @@ class AgentService : Service() {
         AssistantState.persist()
     }
 
+    private fun trackTool(c: Conversation, model: String, call: JSONObject) {
+        val name = call.optString("name")
+        val args = call.optJSONObject("args")
+        val kind =
+            when (name) {
+                "plugin_call" ->
+                    "插件/" + (args?.optString("plugin_id").orEmpty().take(100).ifBlank { name })
+                "skill_read" ->
+                    "技能/" + (args?.optString("name").orEmpty().take(100).ifBlank { name })
+                else -> "工具/" + name
+            }
+        c.usage = c.usage.activity(java.time.LocalDate.now().toString(), model, kind, events = 1)
+    }
+
+    private fun browserModeFor(credentials: List<CredentialInfo>): BrowserProvider {
+        val mode = ExperienceSettings.browserMode
+        val services = ServiceConnections(this)
+        if (
+            !mode.official ||
+                services.selected() != null ||
+                (services.selectedId().isEmpty() &&
+                    credentialFor(credentials, ApiProvider.DEEPSEEK, ApiCapability.CHAT) != null)
+        )
+            return mode
+        return if (mode.chrome) BrowserProvider.LOCAL else BrowserProvider.BLOCKED
+    }
+
+    private fun apiKeySnapshot(task: PhoneTask) = task.apiKeys ?: keys.list()
+
+    private fun apiModelConfig(task: PhoneTask) =
+        JSONObject().apply {
+            AssistantState.policy.main(task.model, task.modelConnection)?.let {
+                put(task.model, it.model.json())
+            }
+        }
+
+    private fun apiToolConfig() =
+        JSONObject().apply {
+            Operation.tools.forEach { op ->
+                AssistantState.policy.target(op)?.let {
+                    put(op.method, op.title + " · " + it.label)
+                }
+            }
+        }
+
+    private fun apiToolModels() =
+        JSONObject().apply {
+            Operation.tools.forEach { op ->
+                put(op.method, JSONArray(AssistantState.policy.targets(op).map { it.ref }))
+            }
+        }
+
+    private fun toolStatus() =
+        Operation.tools.joinToString("，") { op ->
+            op.title + " · " + (AssistantState.policy.target(op)?.label ?: "未启用可用模型")
+        }
+
+    private fun schedule(task: PhoneTask, method: String, args: JSONObject): JSONObject {
+        require(args.optString("_agentId").isEmpty()) { "只有主 Agent 可委派任务" }
+        val id = args.getString("worker")
+        require(AttachmentStore.valid(id))
+        if (method == "release_worker") {
+            task.workers.remove(id)
+            return JSONObject()
+        }
+        check(
+            task.effort == "ultra" &&
+                task.workMode == WorkMode.EXECUTE &&
+                task.access !in setOf("none", "read"),
+        ) {
+            "仅 Ultra 执行模式可委派任务"
+        }
+        val policy = AssistantState.policy
+        check(policy.main(task.model, task.modelConnection)?.allows(Operation.TOOLS) == true) {
+            "主模型的工具调用已关闭"
+        }
+        check(task.workers.size < ExperienceSettings.maxAgents && id !in task.workers) {
+            "已达到子 Agent 并发上限"
+        }
+        val permitted = buildSet {
+            if (task.fileTools) add("workspace")
+            if (task.terminalEnabled) add("terminal")
+            if (task.phoneTools && !task.sandboxOnly) add("phone")
+            if (
+                ExperienceSettings.browserEnabled &&
+                    task.browserProvider != "blocked" &&
+                    !task.sandboxOnly
+            )
+                add("browser")
+            Operation.tools
+                .filter { policy.target(it) != null || it == Operation.VISION }
+                .forEach { add(it.method) }
+        }
+        val refs = AssistantState.strings(args.optJSONArray("images")).distinct()
+        require(
+            refs.size <= 8 &&
+                refs.all { AttachmentStore.valid(it) && (it in task.images || it in task.files) },
+        ) {
+            "子任务图片必须来自本轮获准附件"
+        }
+        val images =
+            JSONArray(
+                refs.map { ref ->
+                    val mime =
+                        if (ref in task.images) "image/jpeg"
+                        else
+                            AttachmentStore(this).get(ref).let {
+                                require(
+                                    it.sessionId == task.sessionId && it.mime.startsWith("image/"),
+                                ) {
+                                    "此附件不是当前会话的图片"
+                                }
+                                it.mime
+                            }
+                    JSONObject().put("attachmentId", ref).put("mediaType", mime).put("name", "图片")
+                },
+            )
+        val request = Delegation.from(args)
+        val job =
+            if (refs.isEmpty()) request
+            else request.copy(tools = request.tools + Operation.VISION.method)
+        val row =
+            AgentScheduler.choose(
+                policy,
+                job,
+                permitted,
+                if (method == "start_worker") args.getString("ref") else "",
+            )
+        if (method == "start_worker") task.workers[id] = row
+        return JSONObject()
+            .put("images", images)
+            .put("ref", row.ref)
+            .put("model", row.model.id)
+            .put("metadata", row.model.json())
+            .put("connection", row.connection.name)
+            .put(
+                "effort",
+                row.model.normalizeEffort(if (job.difficulty == "complex") "high" else "low", true),
+            )
+    }
+
+    private var turnStartedAt = 0L
+
     private fun pump() {
         if (!AssistantState.ready || AssistantState.busy || AssistantState.queuePaused) return
         val task = AssistantState.tasks.firstOrNull { it.status == "queued" } ?: return
         WhaleCompanion.resting = false
         WhaleCompanion.react("think", "让我想想，这件事怎么做。")
         AssistantState.activeTaskId = task.id
+        turnStartedAt = android.os.SystemClock.elapsedRealtime()
+        AssistantState.sessions
+            .firstOrNull { it.id == task.sessionId }
+            ?.let {
+                it.usage =
+                    it.usage
+                        .startTurn(task.id)
+                        .activity(
+                            java.time.LocalDate.now().toString(),
+                            task.model,
+                            "消息",
+                            events = 1,
+                        )
+            }
         task.status = "running"
         task.progress = "正在思考"
         keepTaskRunning(task)
@@ -863,7 +1102,7 @@ class AgentService : Service() {
             }
             if (AssistantState.activeTaskId == task.id && task.status == "running")
                 webView.evaluateJavascript(
-                    "window.runTask(${task.json().put("browserTools", ExperienceSettings.browserEnabled).put("memoryEnabled", ExperienceSettings.memoryEnabled).put("maxAgents", ExperienceSettings.maxAgents).put("proxyTools", flclash.policy.state.value.enabled)})",
+                    "window.runTask(${task.json().put("apiModels", apiModelConfig(task)).put("apiTools", apiToolConfig()).put("apiToolModels", apiToolModels()).put("apiToolStatus",toolStatus()).put("prompts", BuiltinPrompts.overrides(this@AgentService)).put("browserTools", ExperienceSettings.browserEnabled).put("memoryEnabled", ExperienceSettings.memoryEnabled).put("maxAgents", ExperienceSettings.maxAgents).put("proxyTools", flclash.policy.state.value.enabled)})",
                     null,
                 )
         }
@@ -884,14 +1123,26 @@ class AgentService : Service() {
                 val c = AssistantState.sessions.find { it.id == t.sessionId } ?: return
                 when (e.getString("type")) {
                     "assistant" -> settleStream(c.messages, "assistant", e.getString("value"), t.id)
-                    "agent_event" -> TeamState.event(c.id, e.getJSONObject("value"))
+                    "agent_event" -> {
+                        val event = e.getJSONObject("value")
+                        if (event.optString("type") == "tool")
+                            event.optJSONObject("value")?.let {
+                                trackTool(
+                                    c,
+                                    t.workers[event.optString("id")]?.model?.id ?: t.model,
+                                    it,
+                                )
+                            }
+                        TeamState.event(c.id, event)
+                    }
                     "error" -> {
-                        t.progress = "执行失败"
+                        t.progress = failedWorkProgress(t.id, c.messages)
                         c.messages.add(ChatEntry("system", e.getString("value"), taskId = t.id))
                     }
                     "tool" -> {
                         val v = e.getJSONObject("value")
                         val name = v.getString("name")
+                        trackTool(c, t.model, v)
                         val text = toolName(name)
                         t.progress = text
                         t.avatarPhase = AvatarPhase.WORKING
@@ -915,34 +1166,7 @@ class AgentService : Service() {
                         t.progress = "正在思考"
                         t.avatarPhase = AvatarPhase.THINKING
                     }
-                    "usage" -> {
-                        val v = e.getJSONObject("value")
-                        val n =
-                            v.optInt(
-                                "total_tokens",
-                                v.optInt("prompt_tokens") + v.optInt("completion_tokens"),
-                            )
-                        c.usage = c.usage.record(v, t.model)
-                        t.tokens += n
-                        AssistantState.totalTokens += n
-                    }
-                    "image_index_usage" -> {
-                        val usage = e.getJSONObject("value")
-                        val n =
-                            usage
-                                .optInt(
-                                    "total_tokens",
-                                    usage.optInt("prompt_tokens") +
-                                        usage.optInt("completion_tokens"),
-                                )
-                                .coerceAtLeast(0)
-                        // Background recognition contributes cost, not the active chat's context
-                        // size.
-                        c.usage =
-                            c.usage.copy(total = c.usage.total + n, requests = c.usage.requests + 1)
-                        t.tokens += n
-                        AssistantState.totalTokens += n
-                    }
+                    "context_compacted" -> c.usage = c.usage.copy(compacted = true)
                     "turn_end" -> {
                         val r = e.getJSONObject("value").optJSONObject("reason")
                         if (r?.optString("kind") == "error") {
@@ -979,17 +1203,27 @@ class AgentService : Service() {
                     }
                     try {
                         if (!t.sandboxOnly) changes.finish(t)
-                        withContext(Dispatchers.IO) {
-                            if (ExperienceSettings.memoryEnabled && !t.sandboxOnly)
-                                terminal.harness.contexts.complete(
-                                    t,
-                                    if (e.optBoolean("failed")) "error" else "done",
-                                )
+                        if (ExperienceSettings.memoryEnabled && !t.sandboxOnly) {
+                            var savedCompletion: WorkTaskCompletion
+                            do {
+                                savedCompletion =
+                                    workTaskCompletion(t.status, e.optBoolean("failed"))
+                                withContext(Dispatchers.IO) {
+                                    terminal.harness.contexts.complete(
+                                        t,
+                                        savedCompletion.summaryStatus,
+                                    )
+                                }
+                                // A stop while saving must replace the earlier completion summary.
+                            } while (
+                                savedCompletion !=
+                                    workTaskCompletion(t.status, e.optBoolean("failed"))
+                            )
                         }
                     } catch (error: Exception) {
                         AssistantState.error = "文件改动记录未能保存：${safeMessage(error)}"
                     }
-                    finishTask(t, e)
+                    finishTask(t, workTaskCompletion(t.status, e.optBoolean("failed")))
                 }
             }
 
@@ -1005,8 +1239,16 @@ class AgentService : Service() {
         }
     }
 
-    private fun finishTask(t: PhoneTask, e: JSONObject) {
+    private fun finishTask(t: PhoneTask, completion: WorkTaskCompletion) {
         sandboxes.finish(t.id)
+        terminal.harness.permissions.finish(
+            dev.deepseek.mobile.harness.PermissionContext(
+                operationId = t.id,
+                sessionId = t.sessionId,
+                projectId = t.projectId,
+                environment = "sandbox",
+            ),
+        )
         startHookContexts.remove(t.id)
         if (AssistantState.activeTaskId != t.id) return
         AssistantState.sessions
@@ -1019,16 +1261,35 @@ class AgentService : Service() {
                             messages[i].copy(type = messages[i].type.removePrefix("stream_"))
                 }
             }
+        if (turnStartedAt > 0L)
+            AssistantState.sessions
+                .firstOrNull { it.id == t.sessionId }
+                ?.let {
+                    it.usage =
+                        it.usage.copy(
+                            longestMillis =
+                                maxOf(
+                                    it.usage.longestMillis,
+                                    android.os.SystemClock.elapsedRealtime() - turnStartedAt,
+                                ),
+                        )
+                }
+        turnStartedAt = 0
         streamIndices.clear()
         TeamState.persist(this)
         scope.launch { runCatching { fetchBalance() } }
-        t.status =
-            if (t.status == "stopping") "cancelled"
-            else if (e.optBoolean("failed")) "failed" else "done"
+        t.status = completion.taskStatus
         t.progress =
             when (t.status) {
                 "cancelled" -> "任务已中断"
-                "failed" -> "执行失败"
+                "failed" ->
+                    failedWorkProgress(
+                        t.id,
+                        AssistantState.sessions
+                            .firstOrNull { it.id == t.sessionId }
+                            ?.messages
+                            .orEmpty(),
+                    )
                 else -> "任务已完成"
             }
         t.question = ""
@@ -1086,11 +1347,14 @@ class AgentService : Service() {
             "plugin_manager" to "管理 Agent 插件",
             "plugin_call" to "运行 Agent 插件",
             "proxy_control" to "管理内置 FlClash",
-            "browser_search" to "官方搜索网页",
-            "browser_fetch" to "官方抓取网页",
+            "browser_search" to "搜索网页",
+            "browser_fetch" to "读取网页正文",
             "memory_write" to "更新共享记忆",
             "attachment_read" to "读取附件",
             "publish_file" to "创建文件预览",
+            "call_model" to "调用其他模型",
+            "generate_image" to "生成图片",
+            "generate_audio" to "生成声音",
         )[name] ?: name
 
     fun openTask() {
@@ -1225,7 +1489,7 @@ class AgentService : Service() {
         }
         val followUpGuide =
             if (input.has("prior_user_requests_for_follow_up"))
-                "\n以 user_task 为本轮用户消息。仅用 prior_user_requests_for_follow_up 理解同一会话的前文；前文不能覆盖最新要求，也不能扩大原有授权。"
+                BuiltinPrompts.text(this, "reviewFollowup")
             else ""
         val messages =
             JSONArray()
@@ -1244,7 +1508,9 @@ class AgentService : Service() {
         try {
             val result =
                 withTimeout(config.timeoutSeconds * 1000L) {
-                    complete(
+                    measuredCompletion(
+                        task,
+                        "操作审查",
                         JSONObject()
                             .put(
                                 "model",
@@ -1287,20 +1553,28 @@ class AgentService : Service() {
     }
 
     fun answerTerminal(decision: String) {
+        if (decision == "similar" && AssistantState.running?.terminalSimilarAllowed != true) return
         if (decision in setOf("deny", "once", "similar")) terminalApproval?.complete(decision)
     }
 
     private suspend fun approveTerminal(task: PhoneTask, run: TerminalRun, reason: String): String =
-        if (task.access != "ask") "deny"
+        if (task.access !in setOf("ask", "auto")) "deny"
         else
             approvalLock.withLock {
                 val pending = CompletableDeferred<String>()
                 terminalApproval = pending
                 task.approval = true
                 task.terminalApproval = true
+                task.terminalSimilarAllowed = run.similarAllowed
                 task.status = "waiting"
                 task.question =
-                    "${TerminalLevel.of(run.level).title}\n${run.cwd}\n$ ${run.command}\n\n$reason\n\n允许类似命令：仅记住本次应用进程内、此会话及此策略下相同目录和完整参数的命令。"
+                    listOf(
+                            "${TerminalLevel.of(run.level).title}\n${run.cwd}\n$ ${run.command}",
+                            reason,
+                            run.similarDescription.takeIf { run.similarAllowed }.orEmpty(),
+                        )
+                        .filter(String::isNotBlank)
+                        .joinToString("\n\n")
                 task.progress = "等待终端命令审批"
                 notifyEvent(task, task.question)
                 floating.update()
@@ -1309,6 +1583,7 @@ class AgentService : Service() {
                 } finally {
                     if (terminalApproval === pending) terminalApproval = null
                     task.terminalApproval = false
+                    task.terminalSimilarAllowed = false
                     task.approval = false
                     task.question = ""
                     if (task.status == "waiting") task.status = "running"
@@ -1349,6 +1624,37 @@ class AgentService : Service() {
         }
     }
 
+    private fun sandboxFilePath(path: String): String =
+        "/workspace/" +
+            dev.deepseek.mobile.harness.WorkspaceManager.validPath(path.removePrefix("/workspace/"))
+
+    private fun reviewedWorkspacePath(method: String, args: JSONObject): String? =
+        when (method) {
+            "workspace_list" ->
+                "/workspace/" +
+                    dev.deepseek.mobile.harness.WorkspaceManager.directoryPath(
+                        args.optString("path"),
+                    )
+            "workspace_read",
+            "workspace_write" -> sandboxFilePath(args.getString("name"))
+            else -> null
+        }
+
+    private fun privateMediaWorkspace(task: PhoneTask): Boolean {
+        val uri = android.net.Uri.parse(task.workspace)
+        if (
+            uri.authority != "com.android.externalstorage.documents" ||
+                !android.provider.DocumentsContract.isTreeUri(uri)
+        )
+            return false
+        val folder =
+            android.provider.DocumentsContract.getTreeDocumentId(uri)
+                .substringAfter(':', "")
+                .substringBefore('/')
+                .lowercase()
+        return folder in setOf("dcim", "pictures", "movies", "recordings")
+    }
+
     private suspend fun authorize(
         method: String,
         args: JSONObject,
@@ -1381,7 +1687,8 @@ class AgentService : Service() {
         if (browser) {
             check(
                 ExperienceSettings.browserMode.allows(officialWeb) &&
-                    BrowserProvider.parse(t.browserProvider).allows(officialWeb),
+                    BrowserProvider.parse(t.browserProvider).allows(officialWeb) &&
+                    (officialWeb != OfficialWebTool.FETCH || t.browserFetch),
             ) {
                 "当前浏览器档位没有启用此工具"
             }
@@ -1391,6 +1698,19 @@ class AgentService : Service() {
                 if (sandboxId.isBlank()) it else it.copy(environment = "sandbox")
             }
         val officialRequest = officialWeb?.request(args)
+        val endpoint = officialWeb?.let { tool ->
+            val row = ServiceConnections(this).requireSelected()
+            val address =
+                if (row == null) {
+                    val credential = taskCredential(t, ApiProvider.DEEPSEEK, ApiCapability.CHAT)
+                    credential.info.address.ifBlank { ApiProvider.DEEPSEEK.baseUrl }.trimEnd('/') +
+                        URL(tool.endpoint).path
+                } else searchEndpoint(row, tool)
+            args
+                .put("_searchConnection", row?.getString("id").orEmpty())
+                .put("_searchEndpoint", address)
+            address
+        }
         val capability =
             when {
                 method in setOf("memory_read", "memory_search") ->
@@ -1421,9 +1741,13 @@ class AgentService : Service() {
                     ) -> null
                 else -> dev.deepseek.mobile.harness.Capability.ANDROID_API
             }
+        val workspacePath = reviewedWorkspacePath(method, args)
+        val permissionReasons = mutableListOf<String>()
+        var checkedResources = emptyList<String>()
         if (capability != null) {
             val target =
                 (when {
+                        workspacePath != null -> workspacePath
                         capability == dev.deepseek.mobile.harness.Capability.ANDROID_API -> method
                         method.startsWith("mcp_") ->
                             args.optString("server_id", "*") +
@@ -1431,7 +1755,7 @@ class AgentService : Service() {
                                 args.optString("name", "tools/list")
                         method == "skill_read" -> args.optString("name")
                         method == "proxy_control" -> args.optString("action")
-                        officialWeb == OfficialWebTool.SEARCH -> officialWeb.endpoint
+                        officialWeb == OfficialWebTool.SEARCH -> requireNotNull(endpoint)
                         officialWeb == OfficialWebTool.FETCH ->
                             requireNotNull(officialRequest).getString("url")
                         browser -> args.optString("url", "*")
@@ -1450,15 +1774,9 @@ class AgentService : Service() {
                     }
             val resources =
                 if (officialWeb == OfficialWebTool.FETCH)
-                    listOf(officialWeb.endpoint, target).distinct()
-                else if (method == "workspace_list")
-                    listOf(
-                        "/workspace/" +
-                            dev.deepseek.mobile.harness.WorkspaceManager.directoryPath(
-                                args.optString("path"),
-                            ),
-                    )
+                    listOf(requireNotNull(endpoint), target).distinct()
                 else listOf(target)
+            checkedResources = resources
             for (resource in resources) {
                 val result =
                     terminal.harness.permissions.evaluate(
@@ -1473,18 +1791,51 @@ class AgentService : Service() {
                     result.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK &&
                         method != "memory_write"
                 ) {
-                    check(t.access != "auto") { "权限规则要求人工批准，替我审批模式未执行" }
-                    requestCapability(t, result.reason, "$method · $resource", epoch)
-                    check(
-                        terminal.harness.permissions
-                            .evaluate(permissionContext, capability, resource)
-                            .effect != dev.deepseek.mobile.harness.PermissionEffect.DENY,
-                    ) {
-                        "等待期间权限规则改变，操作未执行"
-                    }
+                    permissionReasons += result.reason
                 }
             }
         }
+        suspend fun confirm(reasons: List<String>, detail: String) {
+            if (reasons.isEmpty()) return
+            requestCapability(
+                t,
+                reasons.distinct().joinToString("\n"),
+                detail,
+                epoch,
+                reviewedOperation = true,
+            )
+            if (capability != null)
+                check(
+                    checkedResources.none {
+                        terminal.harness.permissions
+                            .evaluate(permissionContext, capability, it)
+                            .effect == dev.deepseek.mobile.harness.PermissionEffect.DENY
+                    },
+                ) {
+                    "等待期间权限规则改变，操作未执行"
+                }
+        }
+        if (workspacePath != null) check(t.fileTools) { "本任务未启用工作区工具" }
+        val reviewedMode = t.access in setOf("ask", "auto")
+        val snapshot by lazy {
+            if (sandboxId.isNotBlank() && t.sandboxId.isBlank()) terminal.config.load("sandbox")
+            else if (t.terminalConfig.isNotEmpty())
+                TerminalSnapshot.from(JSONObject(t.terminalConfig))
+            else terminal.config.load("isolated")
+        }
+        val mediaWorkspace =
+            reviewedMode &&
+                workspacePath != null &&
+                sandboxId.isBlank() &&
+                snapshot.level != "sandbox" &&
+                privateMediaWorkspace(t)
+        val paths =
+            if (reviewedMode && workspacePath != null) {
+                val permissions = if (method == "workspace_write") "w" else "r"
+                TerminalPolicy(snapshot.rules)
+                    .inspectPaths(listOf(PathUse(workspacePath, permissions)), "/workspace")
+            } else null
+        check(paths?.decision != RuleDecision.DENY) { "文件操作被路径规则禁止" }
         if (
             method in
                 setOf(
@@ -1497,11 +1848,17 @@ class AgentService : Service() {
                     "context_read",
                     "attachment_read",
                 )
-        )
+        ) {
+            confirm(permissionReasons, "$method · ${checkedResources.joinToString()}")
             return
-        if (method in setOf("workspace_list", "workspace_read")) {
-            check(t.fileTools) { "本任务未启用工作区工具" }
-            return // Read-only exploration already passed the capability and path policy above.
+        }
+        if (
+            method in setOf("workspace_list", "workspace_read") &&
+                paths?.decision != RuleDecision.SENSITIVE &&
+                !mediaWorkspace
+        ) {
+            confirm(permissionReasons, "$method · $workspacePath")
+            return
         }
         if (method == "publish_file") {
             check(if (args.optString("source") == "workspace") t.fileTools else t.terminalEnabled) {
@@ -1517,8 +1874,10 @@ class AgentService : Service() {
             method == "toolchain_install" ||
                 method.startsWith("mcp_") ||
                 method.startsWith("worktree_")
-        )
+        ) {
+            confirm(permissionReasons, "$method · ${checkedResources.joinToString()}")
             return
+        }
         if (method in setOf("terminal_exec", "terminal_status", "terminal_elevate")) {
             check(
                 t.terminalEnabled || sandboxId.isNotBlank() && sandboxId in t.sandboxIds.orEmpty(),
@@ -1532,69 +1891,39 @@ class AgentService : Service() {
             else check(t.phoneTools) { "本任务未启用手机工具" }
         }
         val verdict =
-            if (t.access in setOf("ask", "auto")) {
-                val snapshot =
-                    if (t.terminalConfig.isNotEmpty())
-                        TerminalSnapshot.from(JSONObject(t.terminalConfig))
-                    else terminal.config.load("isolated")
+            if (reviewedMode) {
+                val arguments =
+                    if (workspacePath == null) args
+                    else
+                        JSONObject().put("path", workspacePath).apply {
+                            if (method == "workspace_write")
+                                put("characters", args.getString("text").length)
+                        }
                 reviewOperation(
                     t,
                     JSONObject()
                         .put("kind", "android_tool")
                         .put("tool", method)
-                        .put("arguments", args),
+                        .put("arguments", arguments)
+                        .put(
+                            "static_decision",
+                            if (mediaWorkspace) RuleDecision.SENSITIVE.name
+                            else paths?.decision?.name ?: RuleDecision.ALLOW.name,
+                        ),
                     ReviewerConfig.parse(snapshot.reviewer),
                 )
             } else ReviewVerdict(RuleDecision.ALLOW, "完全访问")
         check(verdict.decision != RuleDecision.DENY) { "操作未获审查员批准：${verdict.reason}" }
-        if (t.access == "auto")
-            check(verdict.decision == RuleDecision.ALLOW) {
-                "替我审批不会请求人工；审查员未明确允许：${verdict.reason}"
-            }
-        val writes =
-            setOf(
-                "tap",
-                "long_press",
-                "swipe",
-                "input_text",
-                "global_action",
-                "launch_app",
-                "workspace_write",
-                "browser_act",
-            )
-        if (method !in writes && verdict.decision != RuleDecision.SENSITIVE) return
-        if (t.access == "ask")
-            approvalLock.withLock {
-                assertActive(epoch)
-                val pending = CompletableDeferred<Boolean>()
-                approval = pending
-                t.approval = true
-                t.status = "waiting"
-                val details =
-                    args
-                        .keys()
-                        .asSequence()
-                        .filter { it != "snapshot" && !it.startsWith("_") }
-                        .joinToString("\n") { "${it}  ${args.optString(it).take(350)}" }
-                t.question =
-                    listOf(toolName(method), details.take(600))
-                        .filter { it.isNotBlank() }
-                        .joinToString("\n")
-                t.progress = "等待操作授权"
-                WhaleCompanion.react("waiting", "这一步要你点头，我先等着。", R.drawable.meme_ohjing)
-                notifyEvent(t, t.question)
-                floating.update()
-                try {
-                    check(withTimeout(600000) { pending.await() }) { "用户拒绝操作" }
-                    assertActive(epoch)
-                } finally {
-                    if (approval === pending) approval = null
-                    t.question = ""
-                    t.approval = false
-                    if (t.status == "waiting") t.status = "running"
-                    floating.update()
-                }
-            }
+        if (paths?.decision == RuleDecision.SENSITIVE) permissionReasons += paths.reasons
+        if (mediaWorkspace) permissionReasons += "操作涉及手机的私人媒体目录"
+        if (verdict.decision == RuleDecision.SENSITIVE) permissionReasons += verdict.reason
+        val detail =
+            if (workspacePath != null) "$method · $workspacePath"
+            else
+                listOf(toolName(method), checkedResources.joinToString())
+                    .distinct()
+                    .joinToString(" · ")
+        confirm(permissionReasons, detail)
     }
 
     private suspend fun requestCapability(
@@ -1603,8 +1932,13 @@ class AgentService : Service() {
         detail: String,
         epoch: Long,
         devicePermission: Boolean = false,
+        reviewedOperation: Boolean = false,
     ) = approvalLock.withLock {
-        check(task.access == "ask" || devicePermission && task.access !in setOf("none", "read")) {
+        check(
+            task.access == "ask" ||
+                reviewedOperation && task.access == "auto" ||
+                devicePermission && task.access !in setOf("none", "read"),
+        ) {
             "此操作需要独立授权，当前执行模式不会请求确认：$reason"
         }
         assertActive(epoch)
@@ -1651,6 +1985,67 @@ class AgentService : Service() {
         epoch: Long,
     ): Any {
         val task = AssistantState.running
+        if (method in setOf("schedule_worker", "start_worker", "release_worker")) {
+            assertActive(epoch)
+            return schedule(requireNotNull(task), method, original)
+        }
+        if (task != null && original.optString("_agentId").isNotEmpty() && method in taskMethods) {
+            check(task.workers.containsKey(original.getString("_agentId"))) { "子 Agent 已停止" }
+        }
+        ApiTool.find(method)?.let { tool ->
+            val owner = task ?: error("任务已停止")
+            assertActive(epoch)
+            workflowPolicy.requireAllowed(owner.workMode, method)
+            terminal.harness.worktreeId(owner, original)
+            val callerId = original.optString("_agentId")
+            val caller =
+                if (callerId.isEmpty())
+                    AssistantState.policy.main(owner.model, owner.modelConnection)
+                else
+                    AssistantState.policy.models.find {
+                        it.ref == owner.workers[callerId]?.ref && it.authorized
+                    }
+            check(caller?.allows(Operation.TOOLS) == true) { "当前模型的工具调用已关闭" }
+            val operation = Operation.tools.single { it.method == method }
+            val attempted = mutableSetOf<String>()
+            var failure: JSONObject? = null
+            val requested = if (original.has("model")) original.getString("model") else null
+            while (true) {
+                assertActive(epoch)
+                val target =
+                    AssistantState.policy.targets(operation, requested).firstOrNull {
+                        it.connection.available() && it.ref !in attempted
+                    }
+                        ?: return failure
+                            ?: error(operation.title + "缺少可用的已启用模型，请前往设置 → Agent 行为 → 多模态模型默认调用")
+                attempted.add(target.ref)
+                try {
+                    return callApiTool(owner, tool, original, id, epoch, target).also {
+                        recordConnection(target.connection.id, "已连接")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val status = (e as? ProviderFailure)?.status
+                    if (status == 401) recordConnection(target.connection.id, "鉴权失败")
+                    failure =
+                        JSONObject()
+                            .put("executor", target.executor(operation))
+                            .put("model", target.model.id)
+                            .put("error", safeMessage(e))
+                            .put("settings", "agents")
+                    // Only retry an explicit provider rejection or a failure to establish a
+                    // connection.
+                    // A read timeout after a generation was submitted can already have been billed.
+                    if (
+                        (e as? ProviderFailure)?.canTryNextModel != true &&
+                            e !is java.net.ConnectException &&
+                            e !is java.net.UnknownHostException
+                    )
+                        return failure
+                }
+            }
+        }
         if (task != null) {
             if (method in taskMethods) workflowPolicy.requireAllowed(task.workMode, method)
             if (method in workflowPolicy.tools) {
@@ -1693,8 +2088,65 @@ class AgentService : Service() {
                     task.access !in setOf("none", "read") &&
                         (task.terminalEnabled || task.hasSandboxAccess),
                 )
-                if (method == "sandbox_connect")
-                    return sandboxes.connect(original.getString("sandbox_id"), task)
+                if (method == "sandbox_connect") {
+                    val sandboxId = original.getString("sandbox_id")
+                    if (original.has("attachment_ids")) {
+                        check(original.optString("_agentId").isBlank()) { "只有主 Agent 可导入附件" }
+                        check(!task.sandboxOnly) { "Only Sandbox 不支持选择性导入" }
+                        check(task.workMode == WorkMode.EXECUTE) { "当前模式不能导入附件" }
+                        check(task.fileTools) { "文件工具未开启" }
+                        check(task.access !in setOf("none", "read")) { "当前任务没有写入权限" }
+                        check(task.sandboxIds?.contains(sandboxId) == true) {
+                            "只能使用本任务明确获准的 Sandbox"
+                        }
+                        val idsJson =
+                            original.optJSONArray("attachment_ids") ?: error("attachment_ids 必须是数组")
+                        val ids = List(idsJson.length()) { index -> idsJson.getString(index) }
+                        require(ids.isNotEmpty() && ids.size <= 10) { "请提供 1–10 个本轮附件 ID" }
+                        check(ids.distinct().size == ids.size) { "附件 ID 不能重复" }
+                        sandboxes.requireAccess(sandboxId, task)
+                        val store = AttachmentStore(this@AgentService)
+                        val permissions = terminal.harness.permissions
+                        for (attachmentId in ids) {
+                            val attachment = store.sandboxInput(task, attachmentId).first
+                            val relative =
+                                dev.deepseek.mobile.runtime.sandboxAttachmentPath(
+                                    attachment.id,
+                                    attachment.name,
+                                )
+                            permissions.authorize(
+                                dev.deepseek.mobile.harness.PermissionContext(
+                                    operationId = task.id,
+                                    sessionId = task.sessionId,
+                                    projectId = task.projectId,
+                                    environment = "sandbox",
+                                ),
+                                Capability.WORKSPACE_WRITE,
+                                "/workspace/$relative",
+                            ) { result ->
+                                requestCapability(
+                                    task,
+                                    result.reason,
+                                    "导入附件 · /workspace/$relative",
+                                    epoch,
+                                )
+                                true
+                            }
+                        }
+                        val attachments =
+                            sandboxes.withAccess(sandboxId, task) {
+                                terminal.harness.runtimes.importSelectedAttachments(
+                                    task,
+                                    sandboxId,
+                                    ids,
+                                )
+                            }
+                        val connected = sandboxes.connect(sandboxId, task)
+                        connected.put("attachments", JSONArray(attachments))
+                        return connected
+                    }
+                    return sandboxes.connect(sandboxId, task)
+                }
                 val session =
                     AssistantState.sessions.firstOrNull { it.id == task.sessionId }
                         ?: error("会话已删除")
@@ -1897,18 +2349,18 @@ class AgentService : Service() {
                     val store = AttachmentStore(this@AgentService)
                     val array = JSONArray()
                     if (task.sandboxOnly) {
-                        for (id in task.files.distinct()) {
-                            val info = store.get(id)
-                            check(info.sessionId == task.sessionId)
+                        for ((info, _) in store.sandboxInputs(task)) {
                             array.put(
                                 JSONObject()
                                     .put("name", info.name)
-                                    .put("id", id)
+                                    .put("id", info.id)
+                                    .put("mime", info.mime)
+                                    .put("sandboxId", task.sandboxId.takeIf { it.isNotBlank() })
                                     .put(
                                         "guestPath",
                                         "/workspace/" +
                                             dev.deepseek.mobile.runtime.sandboxAttachmentPath(
-                                                id,
+                                                info.id,
                                                 info.name,
                                             ),
                                     ),
@@ -1925,6 +2377,18 @@ class AgentService : Service() {
                             .flatMap { it.files }
                             .distinct()
                             .takeLast(6)
+                    // Only current-turn images are actionable/importable. Historical image
+                    // previews may remain in chat context but must never become selectable IDs.
+                    for (id in task.images.distinct()) {
+                        val info = store.sandboxInput(task, id).first
+                        array.put(
+                            JSONObject()
+                                .put("name", info.name)
+                                .put("id", info.id)
+                                .put("mime", info.mime)
+                                .put("currentTurn", true),
+                        )
+                    }
                     (task.files + recent.reversed()).distinct().forEach { id ->
                         val info = store.get(id)
                         check(info.sessionId == task.sessionId)
@@ -2088,14 +2552,26 @@ class AgentService : Service() {
                         permission.reason
                     }
                     if (permission.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK) {
-                        check(task.access != "auto") { "跨项目或独立会话需要用户授权，替我审批模式未读取" }
                         requestCapability(
                             task,
                             "读取其他工作域的会话上下文？",
                             if (method == "context_search") "检索其他会话的摘要"
                             else args.getString("session_id"),
                             epoch,
+                            reviewedOperation = true,
                         )
+                        check(
+                            terminal.harness.permissions
+                                .evaluate(
+                                    terminal.harness.context(task),
+                                    Capability.CROSS_CONTEXT,
+                                    if (method == "context_read") args.getString("session_id")
+                                    else "all_sessions",
+                                )
+                                .effect != dev.deepseek.mobile.harness.PermissionEffect.DENY,
+                        ) {
+                            "等待期间跨会话权限已改变"
+                        }
                     }
                 }
                 withContext(Dispatchers.IO) {
@@ -2137,7 +2613,13 @@ class AgentService : Service() {
                             args.getString("scope"),
                             task.projectId,
                         )
-                        .json()
+                        .readRange(
+                            startLine = args.optInt("start_line", 1),
+                            endLine = if (args.has("end_line")) args.getInt("end_line") else null,
+                            maxChars = args.optInt("max_chars", 4000),
+                            offset = if (args.has("offset")) args.getInt("offset") else null,
+                            full = args.optBoolean("for_update") || args.optBoolean("full"),
+                        )
                 }
             "memory_write" ->
                 withContext(Dispatchers.IO) {
@@ -2171,6 +2653,11 @@ class AgentService : Service() {
                         sandboxes.describe(sandboxes.requireAccess(sandboxId, task), task)
                     return description
                         .put("selectedLevel", "sandbox")
+                        .put(
+                            "maxTimeoutSeconds",
+                            TerminalPolicy(terminal.configuredSnapshot(task, sandboxId).rules)
+                                .timeoutSeconds,
+                        )
                         .put("access", task.access)
                         .put(
                             "connection",
@@ -2435,6 +2922,7 @@ class AgentService : Service() {
                             args,
                             terminal.harness.worktreeId(task, args),
                             sandboxId,
+                            reviewedPath = reviewedWorkspacePath(method, args),
                         )
                     else workspace(method, args) as JSONObject
                 if (method == "workspace_read") WorkspaceText.window(result, args) else result
@@ -2442,7 +2930,7 @@ class AgentService : Service() {
             "balance" -> fetchBalance()
             "status" ->
                 JSONObject()
-                    .put("configured", keys.configured())
+                    .put("configured", AssistantState.availableModels.isNotEmpty())
                     .put("accessibility", PhoneAccessibility.current != null)
                     .put("active", active)
                     .put("overlay", android.provider.Settings.canDrawOverlays(this))
@@ -2450,51 +2938,37 @@ class AgentService : Service() {
                         "notifications",
                         getSystemService(NotificationManager::class.java).areNotificationsEnabled(),
                     )
-                    .put("model", "deepseek-flash")
+                    .put("model", AssistantState.current.model)
                     .put("harnessVersion", "0.2.1-rc.3")
-            "list_keys" -> {
-                AssistantState.credentials.clear()
-                AssistantState.credentials.addAll(withContext(Dispatchers.IO) { keys.list() })
-                JSONObject().put("count", AssistantState.credentials.size)
+            "model_setting" -> {
+                val metadata = keys.list()
+                modelConnections.change(
+                    metadata,
+                    args.getString("action"),
+                    args.getString("ref"),
+                    args.optString("field"),
+                    args.optBoolean("enabled"),
+                    args.optString("before"),
+                )
+                AssistantState.policy = modelConnections.load(metadata)
+                AssistantState.configured = AssistantState.availableModels.isNotEmpty()
+                JSONObject()
             }
-            "select_key" -> {
-                check(!active) { "请先停止当前回复再切换密钥" }
-                withContext(Dispatchers.IO) { keys.select(args.getString("id")) }
-                credentialRevision++
-                AssistantState.balance = "未查询"
-                AssistantState.balanceUpdatedAt = 0L
-                balanceAttemptAt = -60000L
-                dispatch("list_keys", JSONObject(), id, epoch)
-            }
-            "delete_key" -> {
-                check(!active) { "请先停止当前回复再删除密钥" }
-                withContext(Dispatchers.IO) { keys.delete(args.getString("id")) }
-                credentialRevision++
-                AssistantState.balance = "未查询"
-                AssistantState.balanceUpdatedAt = 0L
-                balanceAttemptAt = -60000L
-                dispatch("list_keys", JSONObject(), id, epoch)
-            }
-            "save_key" -> {
-                check(!active) { "请先停止任务再修改密钥" }
-                withContext(Dispatchers.IO) {
-                    keys.save(args.getString("key"), args.optString("name", "DeepSeek"))
+            "list_keys",
+            "save_key",
+            "update_key",
+            "delete_key",
+            "clear_key",
+            "edit_connection" -> credentialSettings(method, args)
+            "save_connection" -> {
+                val saved = credentialSettings(method, args)
+                try {
+                    checkModels(saved.getString("id"), true).put("id", saved.getString("id"))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    saved.put("message", "连接已保存，同步失败 · " + safeMessage(e))
                 }
-                credentialRevision++
-                AssistantState.balance = "未查询"
-                AssistantState.balanceUpdatedAt = 0L
-                balanceAttemptAt = -60000L
-                dispatch("list_keys", JSONObject(), id, epoch)
-                JSONObject().put("saved", true)
-            }
-            "clear_key" -> {
-                check(!active) { "请先停止任务" }
-                keys.clear()
-                credentialRevision++
-                AssistantState.balance = "未查询"
-                AssistantState.balanceUpdatedAt = 0L
-                balanceAttemptAt = -60000L
-                JSONObject().put("cleared", true)
             }
             "accessibility_settings" -> {
                 MainActivity.current?.requestAccessibility() ?: error("请先返回助手应用")
@@ -2509,7 +2983,15 @@ class AgentService : Service() {
                     check(it.status == "running" && !AssistantState.queuePaused) { "任务已取消或队列已暂停" }
                 }
                 check(!active) { "已有任务运行中" }
-                check(keys.configured()) { "请先保存 DeepSeek API Key" }
+                val task = AssistantState.running
+                check(
+                    if (task == null) keys.configured()
+                    else
+                        AssistantState.policy.main(task.model, task.modelConnection)?.visible ==
+                            true,
+                ) {
+                    "请先启用所选模型的 API Key"
+                }
                 active = true
                 generation++
                 updateNotification("正在执行你发起的任务 · 可随时停止")
@@ -2525,30 +3007,59 @@ class AgentService : Service() {
                 stopTask()
                 JSONObject().put("stopped", true)
             }
-            "complete" -> complete(args, id, epoch)
-            "test_connection" -> {
-                check(!active) { "请先停止当前任务" }
-                complete(
-                    JSONObject()
-                        .put("model", "deepseek-flash")
-                        .put("thinking", JSONObject().put("type", "disabled"))
-                        .put("max_tokens", 8)
-                        .put(
-                            "messages",
-                            JSONArray()
-                                .put(JSONObject().put("role", "user").put("content", "Reply OK")),
-                        ),
+            "complete" -> {
+                val owner = requireNotNull(AssistantState.running)
+                terminal.harness.worktreeId(owner, args)
+                val model =
+                    if (args.optString("_agentId").isBlank()) owner.model
+                    else owner.workers[args.getString("_agentId")]?.model?.id
+                check(args.optString("model") == model) { "模型与当前任务配置不符" }
+                if (args.optString("_agentId").isEmpty()) {
+                    check(
+                        AssistantState.policy.main(owner.model, owner.modelConnection)?.visible ==
+                            true,
+                    ) {
+                        "主 Agent 许可已关闭，请在 Agent 行为中启用此模型"
+                    }
+                }
+                measuredCompletion(
+                    owner,
+                    when {
+                        args.optString("_usageFeature") == "compaction" -> "上下文压缩"
+                        args.optString("_agentId").isNotBlank() -> "子 Agent"
+                        !args.optBoolean("stream") -> "图片识别"
+                        else -> "会话"
+                    },
+                    args,
                     id,
-                    null,
-                    credentialId = args.optString("id"),
+                    epoch,
                 )
-                JSONObject().put("message", "连接成功 · deepseek-flash")
             }
+            "probe_model" ->
+                probeCapability(
+                    args.getString("ref"),
+                    Operation.entries.single { it.field == args.getString("field") },
+                )
+            "probe_connection" -> {
+                require(args.optBoolean("confirmed")) { "请先确认测试费用" }
+                probeConnection(args.getString("id"))
+            }
+            "test_connection",
+            "sync_models" -> checkModels(args.getString("id"), method == "sync_models")
             "image" ->
                 withContext(Dispatchers.IO) {
                     val imageId = args.getString("id")
                     require(imageId.matches(Regex("[a-f0-9-]{36}"))) { "无效的截图引用" }
-                    val file = File(filesDir, "screens/$imageId.jpg")
+                    val task = AssistantState.running
+                    val file =
+                        if (task != null && imageId in task.files) {
+                            val store = AttachmentStore(this@AgentService)
+                            val info = store.get(imageId)
+                            require(
+                                info.sessionId == task.sessionId && info.mime.startsWith("image/"),
+                            )
+                            store.file(imageId)
+                        } else File(filesDir, "screens/$imageId.jpg")
                     check(file.isFile) { "截图缓存已失效，请重新 observe" }
                     Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
                 }
@@ -2731,19 +3242,20 @@ class AgentService : Service() {
             else terminal.config.load("isolated")
         val info =
             if (snapshot.level == "sandbox") {
+                approvePublication(
+                    task,
+                    snapshot,
+                    sandboxFilePath(path),
+                    epoch,
+                )
                 val bytes =
                     terminal.harness.runtimes.publication(
                         task,
                         path,
                         terminal.harness.worktreeId(task, args),
                         sandboxId,
+                        reviewedPath = sandboxFilePath(path),
                     )
-                approvePublication(
-                    task,
-                    snapshot,
-                    "/workspace/" + path.removePrefix("/workspace/"),
-                    epoch,
-                )
                 withContext(Dispatchers.IO) {
                     store.save(
                         java.io.ByteArrayInputStream(bytes),
@@ -2806,8 +3318,10 @@ class AgentService : Service() {
                             val root =
                                 androidx.documentfile.provider.DocumentFile.fromTreeUri(
                                     this@AgentService,
-                                    android.net.Uri.parse(task.workspace),
-                                ) ?: error("请先选择工作区")
+                                    android.net.Uri.parse(
+                                        WorkspaceText.requireSafWorkspaceUri(task.workspace),
+                                    ),
+                                ) ?: error("手机工作区不可用，请重新选择并授权工作区文件夹")
                             val file = root.findFile(path)?.takeIf { it.isFile } ?: error("文件不存在")
                             approvePublication(task, snapshot, "/workspace/$path", epoch)
                             contentResolver.openInputStream(file.uri)!!.use {
@@ -2859,47 +3373,46 @@ class AgentService : Service() {
             TerminalPolicy(snapshot.rules)
                 .inspectPaths(
                     listOf(PathUse(path, "r")),
-                    "/dev.deepseek.mobile/workplace/session_${task.sessionId}",
+                    if (path.startsWith("/workspace/")) "/workspace"
+                    else "/dev.deepseek.mobile/workplace/session_${task.sessionId}",
                 )
         check(inspection.decision != RuleDecision.DENY) { "文件读取被路径规则禁止" }
+        val mediaWorkspace =
+            snapshot.level != "sandbox" &&
+                path.startsWith("/workspace/") &&
+                privateMediaWorkspace(task)
         val verdict =
             reviewOperation(
                 task,
                 JSONObject()
                     .put("kind", "publish_file")
                     .put("path", path)
-                    .put("static_decision", inspection.decision.name)
+                    .put("destination", "Local attachment in the user's current Work conversation")
+                    .put("effect", "Save a copy for the user to open in this conversation")
+                    .put("uploads_to_network", false)
+                    .put(
+                        "static_decision",
+                        if (mediaWorkspace) RuleDecision.SENSITIVE.name
+                        else inspection.decision.name,
+                    )
                     .put("static_reasons", JSONArray(inspection.reasons)),
                 ReviewerConfig.parse(snapshot.reviewer),
             )
         check(verdict.decision != RuleDecision.DENY) { "文件预览未通过审查：${verdict.reason}" }
-        if (task.access == "auto") {
-            check(verdict.decision == RuleDecision.ALLOW) { "替我审批未允许导出此文件" }
-        } else if (
-            inspection.decision == RuleDecision.SENSITIVE ||
+        if (
+            mediaWorkspace ||
+                inspection.decision == RuleDecision.SENSITIVE ||
                 verdict.decision == RuleDecision.SENSITIVE
-        ) {
-            // Share the existing, explicit operation confirmation surface.
+        )
             withContext(Dispatchers.Main) {
-                approvalLock.withLock {
-                    val pending = CompletableDeferred<Boolean>()
-                    approval = pending
-                    task.approval = true
-                    task.status = "waiting"
-                    task.question = "允许将文件加入会话预览？\n$path"
-                    notifyEvent(task, "文件预览等待确认")
-                    try {
-                        check(withTimeout(600000) { pending.await() }) { "用户拒绝文件预览" }
-                        assertActive(epoch)
-                    } finally {
-                        if (approval === pending) approval = null
-                        task.approval = false
-                        task.question = ""
-                        if (task.status == "waiting") task.status = "running"
-                    }
-                }
+                requestCapability(
+                    task,
+                    "允许将文件加入会话预览？",
+                    (listOf(path) + inspection.reasons + verdict.reason).joinToString("\n"),
+                    epoch,
+                    reviewedOperation = true,
+                )
             }
-        }
     }
 
     private suspend fun workspace(method: String, args: JSONObject): Any =
@@ -2909,8 +3422,10 @@ class AgentService : Service() {
                 val root =
                     androidx.documentfile.provider.DocumentFile.fromTreeUri(
                         this@AgentService,
-                        android.net.Uri.parse(task.workspace),
-                    ) ?: error("请先选择工作区")
+                        android.net.Uri.parse(
+                            WorkspaceText.requireSafWorkspaceUri(task.workspace),
+                        ),
+                    ) ?: error("手机工作区不可用，请重新选择并授权工作区文件夹")
                 fun resolve(path: String): androidx.documentfile.provider.DocumentFile? {
                     var file: androidx.documentfile.provider.DocumentFile? = root
                     if (path.isNotEmpty())
@@ -2988,11 +3503,205 @@ class AgentService : Service() {
             }
         }
 
-    /**
-     * A pet tap may refresh the native account cache, at most once a minute, never a model call.
-     */
+    private suspend fun credentialSettings(method: String, args: JSONObject): JSONObject =
+        credentialLock.withLock {
+            val editing = method != "list_keys"
+            if (editing) check(!active && !AssistantState.busy) { "请先停止当前任务再修改密钥" }
+            var savedId = ""
+            val initial = AssistantState.availableModels.isEmpty()
+            val credentials =
+                withContext(Dispatchers.IO) {
+                    when (method) {
+                        "edit_connection" ->
+                            keys.editConnection(
+                                args.getString("id"),
+                                args.getString("name"),
+                                args.optString("address"),
+                                args.optString("key"),
+                                requireNotNull(ApiProvider.find(args.getString("provider"))),
+                            )
+                        "save_connection",
+                        "save_key" -> {
+                            val provider =
+                                requireNotNull(
+                                    ApiProvider.find(args.optString("provider", "deepseek")),
+                                ) {
+                                    "未知的模型供应商"
+                                }
+                            savedId =
+                                keys.save(
+                                    args.getString("key"),
+                                    args.optString("name"),
+                                    provider,
+                                    if (method == "save_connection") provider.capabilities
+                                    else
+                                        credentialCapabilities(
+                                            args.optJSONArray("capabilities"),
+                                            provider,
+                                        ),
+                                    args.optBoolean("international"),
+                                    args.optString("address"),
+                                )
+                        }
+                        "update_key" -> {
+                            val id = args.getString("id")
+                            val provider =
+                                keys.list().firstOrNull { it.id == id }?.provider ?: error("密钥不存在")
+                            keys.update(
+                                id,
+                                args.getString("name"),
+                                credentialCapabilities(args.getJSONArray("capabilities"), provider),
+                            )
+                        }
+                        "delete_key" -> keys.delete(args.getString("id"))
+                        "clear_key" -> keys.clear()
+                    }
+                    keys.list()
+                }
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                AssistantState.credentials.clear()
+                AssistantState.credentials.addAll(credentials)
+                AssistantState.policy = modelConnections.load(credentials)
+                AssistantState.configured = AssistantState.availableModels.isNotEmpty()
+            }
+            if (editing) {
+                credentialRevision++
+                AssistantState.balance = "未查询"
+                AssistantState.balanceUpdatedAt = 0L
+                balanceAttemptAt = -60000L
+                val conversation = AssistantState.current
+                val model = AssistantState.visibleModels.firstOrNull()
+                if (
+                    method in setOf("save_key", "save_connection") &&
+                        initial &&
+                        model != null &&
+                        conversation.messages.isEmpty() &&
+                        conversation.model == ApiModels.FLASH
+                ) {
+                    conversation.model = model.id
+                    conversation.effort = model.normalizeEffort("low")
+                    AssistantState.persist()
+                }
+            }
+            JSONObject().put("count", credentials.size).put("id", savedId)
+        }
+
+    private suspend fun probeConnection(id: String): JSONObject {
+        check(id !in bulkProbes) { "此连接正在测试能力" }
+        return try {
+            val tests =
+                AssistantState.policy.models
+                    .filter { it.connection.id == id }
+                    .flatMap { target ->
+                        target.probeOperations().map { target.ref to it }
+                    }
+            var passed = 0
+            var failed = 0
+            var lastFailure = ""
+            val revision = credentialRevision
+            bulkProbes[id] = ProbeProgress(0, tests.size)
+            for ((ref, op) in tests) {
+                if (bulkProbes[id]?.stopping == true) {
+                    lastFailure = "已停止后续测试"
+                    break
+                }
+                bulkProbes[id] = ProbeProgress(passed + failed, tests.size)
+                if (revision != credentialRevision) {
+                    lastFailure = "连接设置已更改，测试已停止"
+                    break
+                }
+                try {
+                    probeCapability(ref, op)
+                    passed++
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed++
+                    lastFailure = safeMessage(e)
+                    if (
+                        (e as? ProviderFailure)?.status in setOf(401, 402, 403, 429) ||
+                            e is java.io.IOException
+                    )
+                        break
+                }
+            }
+            JSONObject()
+                .put(
+                    "message",
+                    "能力测试通过 $passed 项，失败 $failed 项，未执行 ${tests.size - passed - failed} 项" +
+                        if (lastFailure.isBlank()) "" else " · $lastFailure",
+                )
+        } finally {
+            bulkProbes.remove(id)
+        }
+    }
+
+    private suspend fun probeCapability(ref: String, op: Operation): JSONObject =
+        credentialLock.withLock {
+            val target = AssistantState.policy.models.single { it.ref == ref }
+            require(
+                target.support[op] != false && op !in target.disabled && supportsProbe(target, op),
+            ) {
+                "模型不支持此操作，或能力已关闭"
+            }
+            withContext(Dispatchers.IO) {
+                probeModel(
+                    cacheDir,
+                    keys.forConnectionTest(target.connection.id),
+                    target,
+                    op,
+                    openModelConnection,
+                )
+            }
+            if (target.support[op] != true) {
+                modelConnections.verified(ref, op)
+                AssistantState.policy = modelConnections.load(keys.list())
+            }
+            JSONObject().put("message", op.title + "测试通过")
+        }
+
+    private suspend fun checkModels(id: String, sync: Boolean): JSONObject =
+        credentialLock.withLock {
+            try {
+                val count =
+                    withContext(Dispatchers.IO) {
+                        val credential = keys.forConnectionTest(id)
+                        val models = discoverModels(credential, sync, openModelConnection)
+                        if (sync) modelConnections.sync(credential.info, models)
+                        keys.connectionStatus(id, "已连接")
+                        models.length()
+                    }
+                JSONObject().put("message", if (sync) "已同步 ${count} 个模型" else "连接成功")
+            } catch (e: Exception) {
+                val status =
+                    when ((e as? ProviderFailure)?.status) {
+                        401,
+                        403 -> "鉴权失败"
+                        429 -> "暂时限流"
+                        else -> "暂时不可用"
+                    }
+                keys.connectionStatus(id, status)
+                throw e
+            } finally {
+                val current = keys.list()
+                AssistantState.credentials.clear()
+                AssistantState.credentials.addAll(current)
+                AssistantState.policy = modelConnections.load(current)
+                AssistantState.configured = AssistantState.availableModels.isNotEmpty()
+            }
+        }
+
+    /** A pet tap may refresh the native DeepSeek account cache at most once a minute. */
     fun refreshPetBalance() {
-        if (!AssistantState.configured || AssistantState.balanceRefreshing) return
+        if (
+            AssistantState.balanceRefreshing ||
+                credentialFor(
+                    AssistantState.credentials,
+                    ApiProvider.DEEPSEEK,
+                    ApiCapability.CHAT,
+                ) == null
+        )
+            return
         val now = android.os.SystemClock.elapsedRealtime()
         if (
             (AssistantState.balanceUpdatedAt > 0L &&
@@ -3017,10 +3726,11 @@ class AgentService : Service() {
     private suspend fun fetchBalance(): Any =
         withContext(Dispatchers.IO) {
             val revision = credentialRevision
-            val key = keys.read()
-            check(key.isNotBlank()) { "请先保存密钥" }
-            val c =
-                URL("https://api.deepseek.com/user/balance").openConnection() as HttpURLConnection
+            val credential =
+                keys.resolve(ApiProvider.DEEPSEEK, ApiCapability.CHAT)
+                    ?: return@withContext JSONObject()
+            val key = credential.secret
+            val c = credential.open("/user/balance", 20_000, false)
             try {
                 c.connectTimeout = 15000
                 c.readTimeout = 20000
@@ -3065,8 +3775,27 @@ class AgentService : Service() {
         val request = tool.request(args)
         val permissions = terminal.harness.permissions
         val context = terminal.harness.context(task)
-        val resources =
-            listOfNotNull(tool.endpoint, request.optString("url").takeIf { it.isNotBlank() })
+        val services = ServiceConnections(this)
+        val row = services.requireSelected()
+        check(args.optString("_searchConnection") == row?.getString("id").orEmpty()) {
+            "搜索连接已改变，请重试"
+        }
+        val credential =
+            if (row == null) taskCredential(task, ApiProvider.DEEPSEEK, ApiCapability.CHAT)
+            else null
+        val endpoint =
+            if (credential != null)
+                credential.info.address.ifBlank { ApiProvider.DEEPSEEK.baseUrl }.trimEnd('/') +
+                    URL(tool.endpoint).path
+            else searchEndpoint(row, tool)
+        check(args.getString("_searchEndpoint") == endpoint) { "搜索地址已改变，请重试" }
+        val adapter =
+            SearchRequest(
+                row?.optString("provider") ?: "deepseek",
+                endpoint,
+                credential?.secret ?: services.secret(requireNotNull(row)),
+            )
+        val resources = listOfNotNull(endpoint, request.optString("url").takeIf { it.isNotBlank() })
         return withContext(Dispatchers.IO) {
             assertActive(epoch)
             for (resource in resources) {
@@ -3078,44 +3807,41 @@ class AgentService : Service() {
                     rule.reason
                 }
             }
-            val key = keys.read()
-            check(key.isNotEmpty()) { "请先保存 API Key" }
-            val connection = URL(tool.endpoint).openConnection() as HttpURLConnection
+            val connection = adapter.open(request)
             connections[id] = connection
             try {
-                connection.requestMethod = "POST"
-                connection.connectTimeout = 20_000
-                connection.readTimeout = 60_000
-                connection.instanceFollowRedirects = false
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.setRequestProperty("Authorization", "Bearer $key")
                 assertActive(epoch)
-                connection.outputStream.use {
-                    it.write(request.toString().toByteArray(Charsets.UTF_8))
-                }
+                if (connection.doOutput) connection.send(adapter.payload(request))
                 val code = connection.responseCode
-                check(code == 200) {
-                    when (code) {
-                        400 -> "DeepSeek 拒绝网页请求参数（400）"
-                        401 -> "API Key 无效，请检查后重试"
-                        402 -> "DeepSeek 余额不足"
-                        403 -> "DeepSeek 网页抓取请求被安全策略拒绝（403）"
-                        404 -> "DeepSeek 未能取得可读的网页正文（404）"
-                        429 -> "DeepSeek 网页工具请求过于频繁，请稍后再试"
-                        408,
-                        504 -> "DeepSeek 网页请求超时（$code）"
-                        else -> "DeepSeek 网页请求失败（HTTP $code）"
-                    }
-                }
-                val limit = 2 * 1024 * 1024
-                val body = connection.inputStream.use { readBounded(it, limit + 1) }
-                check(body.size <= limit) { "DeepSeek 返回的网页内容超过应用读取上限" }
+                check(code in 200..299) { adapter.provider + " 网络请求失败（HTTP " + code + "）" }
+                val body = connection.inputStream.use { it.readApiBytes(2 * 1024 * 1024) }
                 assertActive(epoch)
-                tool.result(JSONObject(String(body, Charsets.UTF_8)), request) { url ->
-                    permissions.evaluate(context, Capability.NETWORK, url).effect ==
-                        PermissionEffect.ALLOW
+                val result =
+                    tool.result(
+                        adapter.normalized(JSONObject(body.toString(Charsets.UTF_8))),
+                        request,
+                    ) { url ->
+                        permissions.evaluate(context, Capability.NETWORK, url).effect ==
+                            PermissionEffect.ALLOW
+                    }
+                if (
+                    tool == OfficialWebTool.SEARCH && services.prefs.getBoolean("references", true)
+                ) {
+                    val refs =
+                        result.items("results").mapIndexed { index, r ->
+                            "[" +
+                                (index + 1) +
+                                "] " +
+                                r.optString("title") +
+                                " " +
+                                r.optString("url")
+                        }
+                    result.put(
+                        "message",
+                        (listOf(result.getString("message")) + refs).joinToString("\n"),
+                    )
                 }
+                result
             } finally {
                 connections.remove(id, connection)
                 connection.disconnect()
@@ -3123,55 +3849,158 @@ class AgentService : Service() {
         }
     }
 
-    private suspend fun complete(
+    private suspend fun measuredCompletion(
+        task: PhoneTask,
+        kind: String,
         body: JSONObject,
         id: String,
         epoch: Long?,
         timeoutMillis: Int = 180_000,
-        credentialId: String = "",
+        bound: ConnectedModel? = null,
+    ): JSONObject {
+        val day = java.time.LocalDate.now().toString()
+        val requested = body.getString("model")
+        val worker = body.optString("_agentId").takeIf { it.isNotEmpty() }
+        val row =
+            bound
+                ?: if (worker != null) {
+                    val ref = task.workers[worker]?.ref ?: error("子 Agent 已停止")
+                    AssistantState.policy.models.singleOrNull {
+                        it.ref == ref && it.authorized && it.agent
+                    }
+                } else
+                    AssistantState.policy.main(
+                        requested,
+                        if (requested == task.model) task.modelConnection else "",
+                    )
+        requireNotNull(row) { "所选连接或模型已不可用，请检查模型与连接" }
+        val model = row.model
+        check(model.id == requested)
+        if (!row.allows(Operation.TOOLS)) body.remove("tools")
+        if (!row.allows(Operation.VISION)) {
+            require(
+                body.getJSONArray("messages").completionObjects().none { msg ->
+                    msg.optJSONArray("content").completionObjects().any {
+                        it.optString("type") in setOf("image_url", "image", "input_image")
+                    }
+                },
+            ) {
+                "此模型未获准接收图片"
+            }
+        }
+        val child = body.optString("_agentId").isNotBlank()
+        val auxiliary = !body.optBoolean("stream")
+        val effort = if (child) body.optString("reasoning_effort", "low") else task.effort
+        val speed = if (auxiliary || child) ApiSpeed.STANDARD else task.speed
+        withContext(Dispatchers.Main.immediate) {
+            AssistantState.sessions
+                .firstOrNull { it.id == task.sessionId }
+                ?.let { c ->
+                    c.usage =
+                        c.usage
+                            .activity(day, model.id, kind, calls = 1)
+                            .copy(requests = c.usage.requests + 1)
+                    AssistantState.persist()
+                }
+        }
+        val reply =
+            try {
+                complete(
+                    task,
+                    model,
+                    body,
+                    effort,
+                    speed,
+                    auxiliary,
+                    id,
+                    epoch,
+                    timeoutMillis,
+                    row.connection.id,
+                )
+            } catch (error: ProviderFailure) {
+                if (error.status == 401) recordConnection(row.connection.id, "鉴权失败")
+                throw error
+            }
+        recordConnection(row.connection.id, "已连接")
+        if (!row.allows(Operation.TOOLS) || auxiliary) {
+            check(
+                reply.getJSONArray("choices").completionObjects().none {
+                    (it.optJSONObject("message")?.optJSONArray("tool_calls")?.length() ?: 0) > 0
+                },
+            ) {
+                "此请求未获准执行工具调用"
+            }
+        }
+        reply.optJSONObject("usage")?.let { usage ->
+            withContext(Dispatchers.Main.immediate) {
+                val c =
+                    AssistantState.sessions.firstOrNull { it.id == task.sessionId }
+                        ?: return@withContext
+                val measured =
+                    if (kind == "会话" && model.context > 0)
+                        JSONObject(usage.toString()).put("context_budget", model.context)
+                    else usage
+                val updated =
+                    c.usage.record(measured, model.id, kind, task.id, day, countRequest = false)
+                val delta = updated.total - c.usage.total
+                c.usage = updated
+                task.tokens += delta.toInt()
+                AssistantState.totalTokens += delta
+                AssistantState.persist()
+            }
+        }
+        return reply
+    }
+
+    private suspend fun recordConnection(id: String, status: String) {
+        withContext(Dispatchers.Main.immediate) {
+            val entry = AssistantState.credentials.firstOrNull { it.id == id }
+            if (entry == null || entry.status == status) return@withContext
+            keys.connectionStatus(id, status)
+            val entries = keys.list()
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                AssistantState.credentials.clear()
+                AssistantState.credentials.addAll(entries)
+                AssistantState.policy = modelConnections.load(entries)
+            }
+        }
+    }
+
+    private fun taskCredential(
+        task: PhoneTask,
+        provider: ApiProvider,
+        capability: ApiCapability,
+    ): ApiCredential {
+        val unavailable = "${provider.title} 的${capability.title}未启用，请检查 API Key"
+        val id = credentialFor(apiKeySnapshot(task), provider, capability)?.id ?: error(unavailable)
+        return keys.resolve(provider, capability, id) ?: error(unavailable)
+    }
+
+    private suspend fun complete(
+        task: PhoneTask,
+        model: ApiModel,
+        body: JSONObject,
+        effort: String,
+        speed: ApiSpeed,
+        auxiliary: Boolean,
+        id: String,
+        epoch: Long?,
+        timeoutMillis: Int,
+        connectionId: String,
     ): JSONObject =
         withContext(Dispatchers.IO) {
-            val key = keys.read(credentialId)
-            check(key.isNotEmpty()) { "请先保存 API Key" }
-            check(body.optString("model") in setOf("deepseek-flash", "deepseek-v4-pro")) {
-                "不支持此模型"
-            }
+            val credential = keys.forConnectionTest(connectionId)
             if (epoch != null) assertActive(epoch)
-            val connection =
-                URL("https://api.deepseek.com/chat/completions").openConnection()
-                    as HttpURLConnection
+            val request = workCompletionRequest(model, body, effort, speed, auxiliary)
+            val readTimeout =
+                if (model.provider == ApiProvider.GROK && body.optBoolean("stream")) 900_000
+                else timeoutMillis
+            val connection = openModelConnection(credential, model.protocol.path, readTimeout, true)
             connections[id] = connection
             try {
-                connection.requestMethod = "POST"
-                connection.connectTimeout = minOf(20_000, timeoutMillis)
-                connection.readTimeout = timeoutMillis
-                connection.instanceFollowRedirects = false
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.setRequestProperty("Authorization", "Bearer $key")
-                connection.setRequestProperty(
-                    "User-Agent",
-                    "deepseek-harness/0.2.1-rc.3 (+https://github.com/deepseek-ai/deepseek-harness) DSHA/${BuildConfig.VERSION_NAME}",
-                )
                 if (epoch != null) assertActive(epoch)
-                val request = JSONObject(body.toString())
-                    .apply { remove("_agentId") }
-                    .toString()
-                    .toByteArray(Charsets.UTF_8)
-                connection.setFixedLengthStreamingMode(request.size)
-                connection.outputStream.use { it.write(request) }
-                val code = connection.responseCode
-                if (code !in 200..299) {
-                    val message =
-                        when (code) {
-                            401 -> "API Key 无效，请检查后重试"
-                            402 -> "DeepSeek 余额不足"
-                            429 -> "请求过于频繁，请稍后再试"
-                            in 500..599 -> "DeepSeek 服务暂时不可用（$code）"
-                            else -> "DeepSeek 请求失败（HTTP $code），请检查配置或稍后重试"
-                        }
-                    error(message)
-                }
+                connection.send(request)
+                connection.requireSuccess(model.provider, speed)
                 val showProgress = body.optBoolean("stream")
                 var lastPublished = 0L
                 val taskContext = coroutineContext
@@ -3180,14 +4009,14 @@ class AgentService : Service() {
                     if (epoch != null) assertActive(epoch)
                 }
                 connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                    readCompletion(reader, checkRequest) { stream, done ->
+                    readCompletion(reader, checkRequest, model.decoder()) { stream, done ->
                         if (!showProgress) return@readCompletion
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (!done && now - lastPublished <= 60) return@readCompletion
                         lastPublished = now
                         withContext(Dispatchers.Main) update@{
                             checkRequest()
-                            val task = AssistantState.running ?: return@update
+                            if (AssistantState.running !== task) return@update
                             val owner = body.optString("_agentId")
                             val messages =
                                 if (owner.isBlank())
@@ -3219,6 +4048,216 @@ class AgentService : Service() {
                         }
                     }
                 }
+            } catch (_: org.json.JSONException) {
+                error("${model.provider.title} 返回的回复格式无效")
+            } finally {
+                connections.remove(id, connection)
+                connection.disconnect()
+            }
+        }
+
+    private suspend fun callApiTool(
+        task: PhoneTask,
+        tool: ApiTool,
+        args: JSONObject,
+        id: String,
+        epoch: Long,
+        target: ConnectedModel,
+    ): JSONObject {
+        val op = Operation.tools.single { it.method == tool.method }
+        val provider = target.connection.provider
+        val executor = target.executor(op)
+        suspend fun recordMediaCall() =
+            withContext(Dispatchers.Main.immediate) {
+                AssistantState.sessions
+                    .firstOrNull { it.id == task.sessionId }
+                    ?.let { conversation ->
+                        conversation.usage =
+                            conversation.usage
+                                .activity(
+                                    java.time.LocalDate.now().toString(),
+                                    target.model.id,
+                                    usageFunctionName(op.title),
+                                    calls = 1,
+                                )
+                                .copy(requests = conversation.usage.requests + 1)
+                        AssistantState.persist()
+                    }
+            }
+        val prompt = args.optString("prompt").trim()
+        fun result() = JSONObject().put("executor", executor).put("model", target.model.id)
+        if (tool == ApiTool.VISION || tool == ApiTool.TRANSCRIBE) {
+            val ref = args.getString("attachment")
+            val history =
+                AssistantState.sessions.find { it.id == task.sessionId }?.messages.orEmpty()
+            val screen = ref in task.images || history.any { ref in it.images }
+            require(
+                AttachmentStore.valid(ref) &&
+                    (screen || ref in task.files || history.any { ref in it.files }),
+            ) {
+                "附件不属于当前会话"
+            }
+            val store = AttachmentStore(this)
+            val response =
+                if (tool == ApiTool.VISION) {
+                    require(prompt.length in 1..4000) { "请提供具体的图片问题" }
+                    val url =
+                        withContext(Dispatchers.IO) {
+                            val file: File
+                            val mime: String
+                            if (screen) {
+                                file = File(filesDir, "screens/$ref.jpg")
+                                mime = "image/jpeg"
+                            } else {
+                                val info = store.get(ref)
+                                require(
+                                    info.sessionId == task.sessionId &&
+                                        info.mime.startsWith("image/"),
+                                ) {
+                                    "需要当前会话的图片附件"
+                                }
+                                file = store.file(ref)
+                                mime = info.mime
+                            }
+                            val bytes = file.inputStream().readApiBytes(8 * 1024 * 1024)
+                            "data:" +
+                                mime +
+                                ";base64," +
+                                Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        }
+                    val parts =
+                        JSONArray()
+                            .put(JSONObject().put("type", "text").put("text", prompt))
+                            .put(
+                                JSONObject()
+                                    .put("type", "image_url")
+                                    .put("image_url", JSONObject().put("url", url)),
+                            )
+                    val body =
+                        JSONObject()
+                            .put("model", target.model.id)
+                            .put("max_tokens", 2048)
+                            .put(
+                                "messages",
+                                JSONArray()
+                                    .put(JSONObject().put("role", "user").put("content", parts)),
+                            )
+                    measuredCompletion(task, op.title, body, id, epoch, bound = target)
+                        .getJSONArray("choices")
+                        .getJSONObject(0)
+                        .getJSONObject("message")
+                        .getString("content")
+                } else
+                    withContext(Dispatchers.IO) {
+                        val info = store.get(ref)
+                        require(
+                            info.sessionId == task.sessionId &&
+                                (info.mime.startsWith("audio/") || info.mime == "video/mp4"),
+                        ) {
+                            "需要当前会话的音频附件"
+                        }
+                        val credential = keys.forConnectionTest(target.connection.id)
+                        val connection =
+                            openModelConnection(
+                                credential,
+                                transcriptionPath(provider),
+                                180_000,
+                                true,
+                            )
+                        connections[id] = connection
+                        try {
+                            assertActive(epoch)
+                            connection.sendTranscription(
+                                target.model.id,
+                                store.file(ref),
+                                info.mime,
+                            )
+                            connection.requireSuccess(provider)
+                            JSONObject(
+                                    String(
+                                        connection.inputStream.readApiBytes(2 * 1024 * 1024),
+                                        Charsets.UTF_8,
+                                    ),
+                                )
+                                .getString("text")
+                        } finally {
+                            connections.remove(id, connection)
+                            connection.disconnect()
+                        }
+                    }
+            assertActive(epoch)
+            require(response.isNotBlank()) { "供应商未返回识别结果" }
+            if (tool == ApiTool.TRANSCRIBE) recordMediaCall()
+            return result().put("text", response).put("message", executor)
+        }
+        val limit = if (tool == ApiTool.IMAGE) 4_000 else 2_000
+        require(prompt.length in 1..limit) { "请输入 1～$limit 字符的生成内容" }
+        val store = AttachmentStore(this)
+        var saved: LocalAttachment? = null
+        var attached = false
+        try {
+            val info =
+                withContext(Dispatchers.IO) {
+                    val media = generateApiMedia(target, tool.capability, prompt, id, epoch)
+                    ensureActive()
+                    assertActive(epoch)
+                    store
+                        .save(media.bytes.inputStream(), task.sessionId, media.name, media.mime)
+                        .also { saved = it }
+                }
+            assertActive(epoch)
+            val conversation =
+                AssistantState.sessions.firstOrNull { it.id == task.sessionId } ?: error("会话已删除")
+            conversation.messages.add(
+                ChatEntry("file", "", files = listOf(info.id), taskId = task.id),
+            )
+            attached = true
+            recordMediaCall()
+            AssistantState.persist()
+            return info
+                .json()
+                .put("executor", executor)
+                .put("model", target.model.id)
+                .put("preview", info.link)
+                .put("markdown", "[${info.name}](${info.link})")
+                .put("message", "生成成功，文件已加入会话")
+        } finally {
+            if (!attached)
+                saved?.let { info ->
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { store.discardUnpublished(info) }
+                    }
+                }
+        }
+    }
+
+    private suspend fun generateApiMedia(
+        target: ConnectedModel,
+        capability: ApiCapability,
+        prompt: String,
+        id: String,
+        epoch: Long,
+    ): GeneratedMedia =
+        withContext(Dispatchers.IO) {
+            val provider = target.connection.provider
+            val credential = keys.forConnectionTest(target.connection.id)
+            val request = mediaRequest(provider, capability, prompt, target.model.id)
+            assertActive(epoch)
+            val connection = openModelConnection(credential, request.path, 180_000, true)
+            connections[id] = connection
+            try {
+                assertActive(epoch)
+                connection.send(request.body)
+                connection.requireSuccess(provider)
+                val context = coroutineContext
+                val bytes =
+                    connection.inputStream.readApiBytes(20 * 1024 * 1024) {
+                        context.ensureActive()
+                        assertActive(epoch)
+                    }
+                mediaResult(capability, provider, request, bytes)
+            } catch (_: org.json.JSONException) {
+                error("${provider.title} 返回的文件格式无效")
             } finally {
                 connections.remove(id, connection)
                 connection.disconnect()
@@ -3229,13 +4268,29 @@ class AgentService : Service() {
 
     fun exportBackup(downloads: Boolean = false): Job {
         backupJob
-            ?.takeIf { it.isActive }
+            ?.takeIf { !it.isCompleted }
             ?.let {
                 toast("正在打包备份")
                 return it
             }
         backupJob = scope.launch {
-            runCatching {
+            var restoreReady = false
+            val backupEpoch = engineEpoch
+            var published: String? = null
+            try {
+                val unfinished = setOf("queued", "running", "waiting", "stopping", "reviewing")
+                check(
+                    AssistantState.ready &&
+                        !AssistantState.busy &&
+                        AssistantState.tasks.none { it.status in unfinished } &&
+                        TeamState.agents.none { it.status in unfinished } &&
+                        terminal.runs.values.none { it.status in unfinished } &&
+                        requests.values.none { !it.isCompleted },
+                ) {
+                    "请等待当前任务和终端操作完成后再备份"
+                }
+                AssistantState.ready = false
+                restoreReady = true
                 AssistantState.persist()
                 TeamState.persist(this@AgentService)
                 val preferences =
@@ -3249,35 +4304,54 @@ class AgentService : Service() {
                         .put("memoryEnabled", ExperienceSettings.memoryEnabled)
                         .put("maxAgents", ExperienceSettings.maxAgents)
                         .toString()
-                        .toByteArray()
+                        .toByteArray(Charsets.UTF_8)
+                val portable = BackupPortableSettings.capture(this@AgentService)
                 val sessionId = AssistantState.selectedId
-                withContext(Dispatchers.IO) {
-                    AssistantState.awaitPersistence()
-                    if (downloads) writeDownloadBackup(preferences)
-                    else {
-                        val output = java.io.ByteArrayOutputStream()
-                        writeBackup(output, preferences, 28L * 1024 * 1024)
-                        AttachmentStore(this@AgentService)
-                            .save(
-                                output.toByteArray().inputStream(),
-                                sessionId,
-                                "DSHA-backup-${java.time.LocalDate.now()}.zip",
-                                "application/zip",
-                            )
-                            .id
+                val result =
+                    withContext(Dispatchers.IO) {
+                        AssistantState.awaitPersistence()
+                        if (downloads)
+                            writeDownloadBackup(preferences, portable).also { published = it }
+                        else {
+                            val output = java.io.ByteArrayOutputStream()
+                            writeBackup(output, preferences, portable, 28L * 1024 * 1024)
+                            coroutineContext.ensureActive()
+                            AttachmentStore(this@AgentService)
+                                .save(
+                                    output.toByteArray().inputStream(),
+                                    sessionId,
+                                    "DSHA-backup-${java.time.LocalDate.now()}.zip",
+                                    "application/zip",
+                                )
+                                .id
+                                .also { published = it }
+                        }
                     }
+                if (downloads) toast("已保存到 Download/$result")
+                else MainActivity.current?.exportAttachment(result)
+            } catch (cancelled: CancellationException) {
+                // Publishing a complete ZIP is the commit point. Cancellation arriving afterwards
+                // must not imply that this already saved artifact disappeared.
+                published?.let {
+                    toast(if (downloads) "备份已完整保存到 Download/$it" else "备份已完整保存到本机会话文件，可稍后导出")
                 }
+                throw cancelled
+            } catch (failure: Exception) {
+                toast("备份失败：${failure.message}")
+            } finally {
+                if (
+                    restoreReady &&
+                        current === this@AgentService &&
+                        engineEpoch == backupEpoch &&
+                        AssistantState.engineFailure.isBlank()
+                )
+                    AssistantState.ready = true
             }
-                .onSuccess {
-                    if (downloads) toast("已保存到 Download/$it")
-                    else MainActivity.current?.exportAttachment(it)
-                }
-                .onFailure { if (it !is CancellationException) toast("备份失败：${it.message}") }
         }
         return requireNotNull(backupJob)
     }
 
-    private fun writeDownloadBackup(preferences: ByteArray): String {
+    private suspend fun writeDownloadBackup(preferences: ByteArray, portable: JSONObject): String {
         val name =
             "DSHA-backup-" +
                 java.time.LocalDateTime.now()
@@ -3298,7 +4372,8 @@ class AgentService : Service() {
             ) ?: error("无法创建下载文件")
         try {
             val output = contentResolver.openOutputStream(destination) ?: error("无法写入下载文件")
-            output.use { writeBackup(it, preferences, Long.MAX_VALUE) }
+            output.use { writeBackup(it, preferences, portable, BackupArchiveLimits().totalBytes) }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             check(
                 contentResolver.update(
                     destination,
@@ -3312,61 +4387,21 @@ class AgentService : Service() {
                 "无法完成下载文件"
             }
             return name
-        } catch (error: Throwable) {
-            contentResolver.delete(destination, null, null)
-            throw error
+        } catch (failure: Throwable) {
+            runCatching { contentResolver.delete(destination, null, null) }
+                .exceptionOrNull()
+                ?.let(failure::addSuppressed)
+            throw failure
         }
     }
 
-    private fun writeBackup(output: java.io.OutputStream, preferences: ByteArray, limit: Long) {
-        java.util.zip.ZipOutputStream(output).use { zip ->
-            val dataRoot = filesDir.canonicalFile
-            val snapshot = BackupSnapshot.capture(this, dataRoot)
-            val roots =
-                listOf(
-                    "conversations-v3.json",
-                    "agents-v1.json",
-                    "changes-v1.json",
-                    "memory.md",
-                    "persona_memory.md",
-                    "projects",
-                    "sessions",
-                    "events",
-                    "attachments",
-                    "screens",
-                    "terminal/workplace",
-                    "harness/instructions",
-                )
-            var total = 0L
-            for (relative in roots) {
-                val root = File(dataRoot, relative)
-                if (!root.exists()) continue
-                root
-                    .walkTopDown()
-                    .onEnter { it.canonicalFile == it.absoluteFile }
-                    .filter {
-                        it.isFile &&
-                            it.canonicalFile == it.absoluteFile &&
-                            snapshot.includes(it, dataRoot)
-                    }
-                    .forEach { file ->
-                        val frozen = snapshot.texts[file.absolutePath]
-                        total += frozen?.size?.toLong() ?: file.length()
-                        require(total <= limit) { "备份超过 28 MB，请使用「保存到下载」" }
-                        zip.putNextEntry(
-                            java.util.zip.ZipEntry(
-                                file.relativeTo(dataRoot).invariantSeparatorsPath,
-                            ),
-                        )
-                        if (frozen != null) zip.write(frozen)
-                        else file.inputStream().use { it.copyTo(zip) }
-                        zip.closeEntry()
-                    }
-            }
-            zip.putNextEntry(java.util.zip.ZipEntry("experience.json"))
-            zip.write(preferences)
-            zip.closeEntry()
-        }
+    private suspend fun writeBackup(
+        output: java.io.OutputStream,
+        preferences: ByteArray,
+        portable: JSONObject,
+        limit: Long,
+    ) {
+        BackupExporter.write(this, output, preferences, portable, limit)
     }
 
     private val streamIndices = mutableMapOf<String, Int>()
@@ -3394,6 +4429,11 @@ class AgentService : Service() {
     }
 
     override fun onDestroy() {
+        if (backupStartupDeferred) {
+            scope.cancel()
+            super.onDestroy()
+            return
+        }
         discardEngine()
         sandboxProtection?.close()
         sandboxProtection = null

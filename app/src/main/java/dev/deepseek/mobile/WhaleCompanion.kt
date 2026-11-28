@@ -106,11 +106,23 @@ object WhaleCompanion {
             else -> R.drawable.pet_idle
         }
 
+    /** Clear only the tapped bubble; an old gesture cannot dismiss a newer reaction. */
+    internal fun dismissBubble(expectedRevision: Int): Boolean {
+        if (revision != expectedRevision || text.isBlank()) return false
+        clearBubble()
+        return true
+    }
+
     fun settle() {
         mood = if (resting) "sleep" else if (AssistantState.running != null) "think" else "idle"
+        clearBubble()
+    }
+
+    private fun clearBubble() {
         text = ""
         styledText = androidx.compose.ui.text.AnnotatedString("")
         sticker = 0
+        customSticker = ""
         showBalance = false
         flashOffer = false
     }

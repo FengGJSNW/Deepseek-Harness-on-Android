@@ -29,7 +29,7 @@ class TerminalManager(
     val config = TerminalConfigStore(context)
     val connections = TerminalConnections(context)
     val runs = mutableStateMapOf<String, TerminalRun>()
-    private val grants = mutableSetOf<String>()
+    private val grants = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val executing =
         java.util.concurrent.ConcurrentHashMap<String, Pair<ITerminalWorker, String>>()
     private val jobs = mutableMapOf<String, Job>()
@@ -217,18 +217,18 @@ class TerminalManager(
         check(sandboxId.isBlank() && !task.sandboxOnly || task.acceptsSandbox(sandboxId)) {
             "此 Sandbox 不在本任务获准访问的范围内"
         }
-        val snapshot =
-            overrideSnapshot
-                ?: if (sandboxId.isNotBlank() && task.sandboxId.isBlank()) config.load("sandbox")
-                else TerminalSnapshot.from(JSONObject(task.terminalConfig))
+        val snapshot = overrideSnapshot ?: configuredSnapshot(task, sandboxId)
         check(!task.sandboxOnly || snapshot.level == "sandbox") { "当前任务只能使用 Sandbox" }
         val level = TerminalLevel.of(snapshot.level)
         val restricted = task.access != "full"
         val permissionContext = harness.context(task).copy(environment = level.key)
+        val permissionRevision = harness.permissions.revision
         val home = workspace(level, task.sessionId)
         val cwd = normalizePath(args.optString("cwd").ifBlank { home }, home)
         val command = args.getString("command")
-        require(command.isNotBlank() && command.length <= 16_384)
+        require(command.isNotBlank() && command.length <= MAX_TERMINAL_COMMAND_LENGTH) {
+            "命令须为 1–$MAX_TERMINAL_COMMAND_LENGTH 个字符，较长的脚本请先用 workspace_write 保存"
+        }
         val run =
             TerminalRun(
                 taskId = task.id,
@@ -251,7 +251,7 @@ class TerminalManager(
         } else onManualRun(run)
         try {
             if (level == TerminalLevel.SANDBOX)
-                return executeSandbox(task, args, run, snapshot, confirmManual, sandboxId)
+                return executeSandbox(task, args, run, snapshot, confirmManual, sandboxId, permissionRevision)
 
             if (
                 harness.permissions.requiresBroker(
@@ -280,12 +280,12 @@ class TerminalManager(
                 )
             if (permission.effect == dev.deepseek.mobile.harness.PermissionEffect.DENY)
                 return deny(run, permission.reason)
-            if (permission.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK) {
-                if (confirmManual == null && task.access != "ask")
-                    return deny(run, "显式权限规则要求人工批准：${permission.reason}")
+            if (!restricted && permission.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK) {
+                run.stage = "approval"
+                run.status = "waiting"
                 val approved =
                     if (confirmManual != null) confirmManual(permission.reason)
-                    else approve(task, run, permission.reason) != "deny"
+                    else approve(task, run, permission.reason) in setOf("once", "similar")
                 if (!approved) return deny(run, "此命令未获人工批准")
                 if (
                     harness.permissions.evaluate(permissionContext, capability, command).effect ==
@@ -306,7 +306,7 @@ class TerminalManager(
                 if (!capability.optBoolean("guard_prerequisites"))
                     return deny(
                         run,
-                        "本内核缺少 ${capability.optJSONArray("guard_missing")} 命名空间，受限 Root 无法建立隔离。未启动命令，也不会退回完全 Root。",
+                        "本内核缺少 ${capability.optJSONArray("guard_missing")} 命名空间，ROOT 隔离环境不可用。未启动命令，也不会绕过隔离限制。",
                     )
             }
             run.stage = "command_review"
@@ -350,54 +350,68 @@ class TerminalManager(
                         return deny(run, inspection.reasons.joinToString("\n"))
                 }
                 if (confirmManual != null) {
-                    sensitiveApproved = inspection.decision == RuleDecision.SENSITIVE
-                    if (sensitiveApproved && !confirmManual(inspection.reasons.joinToString("\n")))
+                    sensitiveApproved = inspection.decision == RuleDecision.SENSITIVE ||
+                        permission.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK
+                    val reasons = (inspection.reasons + permission.reason).filter { it.isNotBlank() }
+                    if (sensitiveApproved && !confirmManual(reasons.joinToString("\n")))
                         return deny(run, "用户拒绝本次命令")
                     if (sensitiveApproved) run.reason = "用户已批准本次命令"
                 } else {
-                    val grantKey =
-                        policy.grantKey(task.sessionId, snapshot, cwd, requireNotNull(plan))
-                    // Hard rules are evaluated again even for a saved similar-command grant.
-                    val reviewer = ReviewerConfig.parse(snapshot.reviewer)
-                    run.stage = "agent_review"
-                    val verdict =
-                        review(
+                    val preview = policy.similarPreview(
+                        grantScope(task, args, sandboxId), snapshot, cwd, home, plan,
+                    )
+                    val reusable = preview != null && inspection.requiresHuman &&
+                        inspection.reasons.all { it == "涉及项目敏感文件或用户隐私，需要人工确认" } &&
+                        permission.effect != dev.deepseek.mobile.harness.PermissionEffect.ASK
+                    val reused = reusable && preview != null &&
+                        preview.lines <= (grants[preview.key] ?: 0)
+                    // Re-evaluate hard rules before using a narrow saved grant.
+                    if (reused) {
+                        run.reason = "已使用用户保存的同类命令批准"
+                        sensitiveApproved = true
+                    } else {
+                        run.stage = "agent_review"
+                        val verdict = review(
                             task,
                             JSONObject()
                                 .put("kind", "terminal")
                                 .put("level", level.title)
                                 .put("cwd", cwd)
                                 .put("workspace", home)
-                                .put("command", plan.shell())
+                                .put("command", requireNotNull(plan).shell())
                                 .put("static_decision", inspection.decision.name)
                                 .put("static_reasons", JSONArray(inspection.reasons)),
-                            reviewer,
+                            ReviewerConfig.parse(snapshot.reviewer),
                         )
-                    if (verdict.decision == RuleDecision.DENY) return deny(run, verdict.reason)
-                    val sensitive =
-                        inspection.decision == RuleDecision.SENSITIVE ||
-                            verdict.decision == RuleDecision.SENSITIVE
-                    run.reason =
-                        (inspection.reasons + verdict.reason)
-                            .filter { it.isNotBlank() }
-                            .joinToString("\n")
-                    if (task.access == "auto") {
-                        if (verdict.decision != RuleDecision.ALLOW)
-                            return deny(run, "替我审批不会弹出人工审批；审查员未明确允许：${verdict.reason}")
-                    } else if (sensitive && grantKey !in grants) {
-                        run.stage = "approval"
-                        run.status = "waiting"
-                        val answer = approve(task, run, run.reason)
-                        if (answer == "deny") return deny(run, "用户拒绝本次命令")
-                        if (answer == "similar") grants.add(grantKey)
-                        run.reason = "用户已批准本次命令"
-                    } else if (sensitive) {
-                        run.reason = "已使用用户保存的同类命令批准"
+                        if (verdict.decision == RuleDecision.DENY) return deny(run, verdict.reason)
+                        val sensitive = inspection.decision == RuleDecision.SENSITIVE ||
+                            verdict.decision == RuleDecision.SENSITIVE ||
+                            permission.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK
+                        run.reason = (inspection.reasons + verdict.reason +
+                            if (permission.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK)
+                                permission.reason else "")
+                            .filter { it.isNotBlank() }.joinToString("\n")
+                        if (sensitive) {
+                            run.stage = "approval"
+                            run.status = "waiting"
+                            run.similarAllowed = reusable
+                            run.similarDescription = if (reusable && preview != null)
+                                "同一会话、环境和目录中，仅允许预览 ${preview.path} 的前 ${preview.lines} 行或更少行；策略变更后失效。"
+                            else ""
+                            val answer = approve(task, run, run.reason)
+                            if (answer !in setOf("once", "similar"))
+                                return deny(run, "用户拒绝本次命令")
+                            if (answer == "similar" && reusable && preview != null)
+                                grants.merge(preview.key, preview.lines, ::maxOf)
+                            run.reason = "用户已批准本次命令"
+                        }
+                        sensitiveApproved = sensitive
                     }
-                    sensitiveApproved = sensitive
                 }
             }
             currentCoroutineContext().ensureActive()
+            if (harness.permissions.revision != permissionRevision)
+                return deny(run, "等待期间权限规则已变更，请重新执行")
             run.stage = "starting"
             run.status = "running"
             val executed = if (restricted) requireNotNull(plan).shell() else command
@@ -528,7 +542,7 @@ class TerminalManager(
                     run.exitCode == 126 &&
                     run.stderr.contains("[guard]")
             )
-                run.reason = "本设备未能建立受限 Root 隔离；命令未启动，也未降级为完全 Root。"
+                run.reason = "本设备的 ROOT 隔离环境不可用；命令未启动，也不会绕过隔离限制。"
             run.stage = "finished"
             return result(run)
         } catch (e: CancellationException) {
@@ -555,6 +569,10 @@ class TerminalManager(
         }
     }
 
+    internal fun configuredSnapshot(task: PhoneTask, sandboxId: String): TerminalSnapshot =
+        if (sandboxId.isNotBlank() && task.sandboxId.isBlank()) config.load("sandbox")
+        else TerminalSnapshot.from(JSONObject(task.terminalConfig))
+
     private suspend fun executeSandbox(
         task: PhoneTask,
         args: JSONObject,
@@ -562,6 +580,7 @@ class TerminalManager(
         snapshot: TerminalSnapshot,
         confirmManual: (suspend (String) -> Boolean)?,
         sandboxId: String,
+        permissionRevision: Int,
     ): JSONObject {
         val permissionContext = harness.context(task).copy(environment = "sandbox")
         try {
@@ -581,84 +600,79 @@ class TerminalManager(
                 else policy.inspectSandbox(run.command, run.cwd, "/workspace")
             if (inspection.decision == RuleDecision.DENY)
                 return deny(run, inspection.reasons.joinToString("\n"))
-            var sensitive =
-                permission.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK ||
-                    inspection.decision == RuleDecision.SENSITIVE
-            val grantKey = sha256(task.sessionId + snapshot.digest + run.cwd + run.command)
-            if (task.access != "full" && confirmManual == null) {
+            val preview = policy.similarPreview(
+                grantScope(task, args, sandboxId), snapshot, run.cwd, "/workspace", inspection.plan,
+            )
+            val reusable = preview != null && inspection.requiresHuman &&
+                inspection.reasons.all { it == "涉及项目敏感文件或用户隐私，需要人工确认" } &&
+                permission.effect != dev.deepseek.mobile.harness.PermissionEffect.ASK
+            val reused = reusable && preview != null && preview.lines <= (grants[preview.key] ?: 0)
+            var sensitive = permission.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK ||
+                inspection.decision == RuleDecision.SENSITIVE || inspection.requiresHuman
+            if (task.access != "full" && confirmManual == null && !reused) {
                 run.stage = "agent_review"
-                val verdict =
-                    review(
-                        task,
-                        JSONObject()
-                            .put("kind", "sandbox_terminal")
-                            .put("environment", "Linux guest; no Android Root or host paths")
-                            .put("cwd", run.cwd)
-                            .put("command", run.command)
-                            .put("static_reasons", JSONArray(inspection.reasons)),
-                        ReviewerConfig.parse(snapshot.reviewer),
-                    )
+                val verdict = review(
+                    task,
+                    JSONObject()
+                        .put("kind", "sandbox_terminal")
+                        .put("environment", "Linux guest; no Android Root or host paths")
+                        .put("cwd", run.cwd)
+                        .put("command", run.command)
+                        .put("static_reasons", JSONArray(inspection.reasons)),
+                    ReviewerConfig.parse(snapshot.reviewer),
+                )
                 if (verdict.decision == RuleDecision.DENY) return deny(run, verdict.reason)
                 sensitive = sensitive || verdict.decision == RuleDecision.SENSITIVE
-                run.reason =
-                    (inspection.reasons + verdict.reason)
-                        .filter { it.isNotBlank() }
-                        .joinToString("\n")
-                if (task.access == "auto" && verdict.decision != RuleDecision.ALLOW)
-                    return deny(run, "替我审批未获明确允许：${verdict.reason}")
+                run.reason = (inspection.reasons + verdict.reason)
+                    .filter { it.isNotBlank() }.joinToString("\n")
             }
-            if (
-                confirmManual == null &&
-                    task.access != "ask" &&
-                    permission.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK
-            )
-                return deny(run, "显式权限规则要求人工批准：${permission.reason}")
-            if (
-                (sensitive &&
-                    (confirmManual != null || (task.access != "auto" && grantKey !in grants))) ||
-                    permission.effect == dev.deepseek.mobile.harness.PermissionEffect.ASK
-            ) {
+            if (sensitive && !reused) {
                 run.status = "waiting"
                 run.stage = "approval"
-                val reason =
-                    run.reason.ifBlank {
-                        inspection.reasons.joinToString("\n").ifBlank { permission.reason }
-                    }
-                val answer =
-                    if (confirmManual != null) {
-                        if (confirmManual(reason)) "once" else "deny"
-                    } else approve(task, run, reason)
-                when (answer) {
-                    "deny" -> return deny(run, "用户拒绝本次命令")
-                    "similar" -> grants.add(grantKey)
+                val reason = run.reason.ifBlank {
+                    inspection.reasons.joinToString("\n").ifBlank { permission.reason }
                 }
+                run.similarAllowed = confirmManual == null && reusable
+                run.similarDescription = if (reusable && preview != null)
+                    "同一会话、环境和目录中，仅允许预览 ${preview.path} 的前 ${preview.lines} 行或更少行；策略变更后失效。"
+                else ""
+                val answer = if (confirmManual != null) {
+                    if (confirmManual(reason)) "once" else "deny"
+                } else approve(task, run, reason)
+                if (answer !in setOf("once", "similar"))
+                    return deny(run, "用户拒绝本次命令")
+                if (answer == "similar" && reusable && preview != null)
+                    grants.merge(preview.key, preview.lines, ::maxOf)
                 run.reason = "用户已批准本次命令"
-                if (
-                    harness.permissions
-                        .evaluate(
-                            permissionContext,
-                            dev.deepseek.mobile.harness.Capability.SANDBOX_EXEC,
-                            run.command,
-                        )
-                        .effect == dev.deepseek.mobile.harness.PermissionEffect.DENY
-                )
+                if (harness.permissions.evaluate(
+                        permissionContext,
+                        dev.deepseek.mobile.harness.Capability.SANDBOX_EXEC,
+                        run.command,
+                    ).effect == dev.deepseek.mobile.harness.PermissionEffect.DENY)
                     return deny(run, "等待期间权限规则已变更")
-            } else if (sensitive && grantKey in grants && task.access == "ask") {
+            } else if (reused) {
                 run.reason = "已使用用户保存的同类命令批准"
             }
+            currentCoroutineContext().ensureActive()
+            if (harness.permissions.revision != permissionRevision)
+                return deny(run, "等待期间权限规则已变更，请重新执行")
             run.status = "running"
             run.stage = "runtime"
-            currentCoroutineContext().ensureActive()
             // Initialization can fail before a process starts; do not claim Android UID 0.
-            val output =
+            val timeout = minOf(args.optInt("timeout_seconds", 30).coerceIn(1, 300), policy.timeoutSeconds)
+            val output = if (reusable && preview != null) {
+                harness.runtimes.previewWorkspaceFile(
+                    task, sandboxId, preview.path, preview.lines, policy.outputBytes,
+                ) {
+                    run.executionStarted = true
+                    run.stage = "running"
+                }
+            } else {
                 harness.runtimes.execute(
                     task,
                     if (inspection.plan != null) inspection.plan.shell() else run.command,
                     run.cwd,
-                    minOf(
-                        args.optInt("timeout_seconds", 30).coerceIn(1, 300),
-                        policy.timeoutSeconds,
-                    ),
+                    timeout,
                     limit = policy.outputBytes,
                     onStarted = {
                         run.executionStarted = true
@@ -670,17 +684,25 @@ class TerminalManager(
                     worktreeId = harness.worktreeId(task, args),
                     sandboxId = sandboxId,
                 )
+            }
             run.executionStarted = true
             run.output = output.getString("stdout")
             run.stderr = output.getString("stderr")
             run.exitCode = output.getInt("exitCode")
             run.truncated = output.optBoolean("truncated")
-            run.status = if (run.exitCode == 0) "completed" else "failed"
+            val timedOut = output.optBoolean("timedOut")
+            run.status = if (run.exitCode == 0 && !timedOut) "completed" else "failed"
             run.stage = "finished"
-            run.errorCode =
-                if (run.exitCode == 0) ""
-                else if (run.exitCode == 127) "PROGRAM_NOT_FOUND" else "COMMAND_EXIT_NONZERO"
+            run.errorCode = when {
+                timedOut -> "TIMEOUT"
+                run.exitCode == 0 -> ""
+                run.exitCode == 127 -> "PROGRAM_NOT_FOUND"
+                else -> "COMMAND_EXIT_NONZERO"
+            }
+            if (timedOut) run.reason = "Sandbox 命令达到本次 $timeout 秒时限。可分步执行，或在 Sandbox 终端规则中调整时限。"
             return result(run)
+                .put("timedOut", timedOut)
+                .put("effectiveTimeoutSeconds", timeout)
                 .put(
                     "connection",
                     JSONObject()
@@ -701,6 +723,12 @@ class TerminalManager(
         }
     }
 
+    private fun grantScope(task: PhoneTask, args: JSONObject, sandboxId: String): String =
+        listOf(
+            task.sessionId, task.projectId, args.optString("_agentId"), task.access, sandboxId,
+            harness.permissions.revision.toString(),
+        ).joinToString("\n")
+
     private fun deny(run: TerminalRun, reason: String): JSONObject {
         run.errorCode = "POLICY_DENIED"
         run.status = "denied"
@@ -708,20 +736,27 @@ class TerminalManager(
         return result(run).put("error", "命令未执行：$reason")
     }
 
-    private fun result(run: TerminalRun) =
-        run.json()
+    private fun result(run: TerminalRun): JSONObject {
+        val failed = run.status in setOf("failed", "denied")
+        val detail =
+            if (failed && run.stage == "finished" && run.errorCode != "TIMEOUT")
+                terminalErrorDetail(run.command, run.stderr)
+            else ""
+        val summary = "终端${run.status}，阶段 ${run.stage}，exit=${run.exitCode ?: "无退出码"}，启动状态=${run.executionStarted}"
+        return run.json()
             .put("stdout", run.output)
             .put("connection", connections.state(TerminalLevel.of(run.level)).json())
             .put(
                 "error",
-                if (run.status in setOf("failed", "denied"))
-                    run.reason.ifBlank { "命令执行失败，exit=${run.exitCode}" }
+                if (failed)
+                    detail.ifBlank { run.reason }.ifBlank { "命令执行失败，exit=${run.exitCode}" }
                 else JSONObject.NULL,
             )
             .put(
                 "message",
-                "终端${run.status}，阶段 ${run.stage}，exit=${run.exitCode ?: "无退出码"}，启动状态=${run.executionStarted}",
+                if (detail.isBlank()) summary else "$summary · $detail",
             )
+    }
 
     fun stop(id: String) {
         jobs[id]?.cancel(CancellationException("用户停止终端"))

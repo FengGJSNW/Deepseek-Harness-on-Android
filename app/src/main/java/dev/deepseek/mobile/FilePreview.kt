@@ -4,8 +4,6 @@ import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
-import android.graphics.pdf.PdfRenderer
-import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.widget.ImageView
 import androidx.compose.foundation.*
@@ -13,9 +11,11 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,8 +32,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -57,7 +67,6 @@ internal fun AttachmentCard(
     removable: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val jobs = rememberCoroutineScope()
     val store = remember(context) { AttachmentStore(context) }
     val info by
         produceState<LocalAttachment?>(null, id) {
@@ -65,43 +74,12 @@ internal fun AttachmentCard(
         }
     val file = info ?: return
     val isUpload = upload || removable != null
-    val export =
-        androidx.activity.compose.rememberLauncherForActivityResult(
-            androidx.activity.result.contract.ActivityResultContracts.CreateDocument(file.mime),
-        ) { uri ->
-            if (uri != null)
-                jobs.launch {
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            context.contentResolver.openOutputStream(uri)?.use { out ->
-                                store.file(id).inputStream().use { it.copyTo(out) }
-                            } ?: error("无法写入所选位置")
-                        }
-                    }
-                        .onSuccess {
-                            android.widget.Toast.makeText(
-                                    context,
-                                    "文件已保存",
-                                    android.widget.Toast.LENGTH_SHORT,
-                                )
-                                .show()
-                        }
-                        .onFailure {
-                            android.widget.Toast.makeText(
-                                    context,
-                                    "保存失败：${it.message}",
-                                    android.widget.Toast.LENGTH_SHORT,
-                                )
-                                .show()
-                        }
-                }
-        }
     Surface(
         onClick = { FilePreviewState.open(id) },
         color = if (isUpload) Color.White else Color(0xFFFAF9F6),
-        shape = ContinuousShape(12.dp),
+        shape = ContinuousShape(DshaSurface.corner),
         border = BorderStroke(.8.dp, if (isUpload) ReadingStyle.workLine else ReadingStyle.line),
-        modifier = Modifier.widthIn(max = 330.dp).testTag("file-card-$id"),
+        modifier = Modifier.widthIn(max = 330.dp).fillMaxWidth().testTag("file-card-$id"),
     ) {
         Column {
             Row(
@@ -145,34 +123,9 @@ internal fun AttachmentCard(
                     )
                 }
                 if (removable != null)
-                    IconButton(onClick = removable, modifier = Modifier.size(32.dp)) {
-                        Icon(AppIcons.Close, "移除文件附件", Modifier.size(15.dp), tint = WhaleMuted)
+                    DshaIconButton(label = "移除文件附件", onClick = removable, size = 44.dp) {
+                        Icon(AppIcons.Close, null, Modifier.size(15.dp), tint = WhaleMuted)
                     }
-            }
-            if (!isUpload) {
-                HorizontalDivider(color = ReadingStyle.line, thickness = .7.dp)
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "预览文件",
-                        Modifier.weight(1f),
-                        fontSize = 11.sp,
-                        color = ReadingStyle.secondary,
-                    )
-                    IconButton(
-                        onClick = { export.launch(file.name) },
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Icon(
-                            AppIcons.Download,
-                            "下载 ${file.name}",
-                            Modifier.size(16.dp),
-                            tint = ReadingStyle.secondary,
-                        )
-                    }
-                }
             }
         }
     }
@@ -197,9 +150,16 @@ internal fun FilePreview() {
     LaunchedEffect(request, sessionId) {
         if (request.isBlank()) return@LaunchedEffect
         val file =
-            withContext(Dispatchers.IO) {
-                runCatching { AttachmentStore(context).get(request) }.getOrNull()
+            try {
+                withContext(Dispatchers.IO) { AttachmentStore(context).get(request) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                null
             }
+        currentCoroutineContext().ensureActive()
+        if (FilePreviewState.requested != request || AssistantState.selectedId != sessionId)
+            return@LaunchedEffect
         FilePreviewState.clear()
         when {
             file == null -> AssistantState.error = "文件已不可用"
@@ -218,9 +178,7 @@ internal fun FilePreview() {
                 file,
                 Modifier.fillMaxWidth()
                     .height(
-                        (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp *
-                                .72f)
-                            .dp,
+                        appWindowSize().height * .72f,
                     )
                     .testTag("file-preview"),
                 closeImage = { image = null },
@@ -237,19 +195,86 @@ internal fun DocumentWorkspace(file: LocalAttachment) {
 @Composable
 internal fun WorkspaceFiles(sessionId: String) {
     val context = LocalContext.current
-    val files by
-        produceState<List<LocalAttachment>?>(null, sessionId) {
-            value =
-                withContext(Dispatchers.IO) {
-                    AttachmentStore(context)
-                        .all()
-                        .filter { it.sessionId == sessionId }
-                        .sortedByDescending {
-                            runCatching { AttachmentStore(context).file(it.id).lastModified() }
-                                .getOrDefault(0L)
-                        }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val restoreRevision = conversationFileRestoreRevision()
+    var retry by remember(sessionId) { mutableIntStateOf(0) }
+    val active =
+        WorkspaceState.visible &&
+            WorkspaceState.sessionId == sessionId &&
+            WorkspaceState.selected == WorkspaceTab.Files
+    val result by
+        key(sessionId, restoreRevision, retry) {
+            produceState<Result<List<LocalAttachment>>?>(null, context, lifecycle, active) {
+                // Keep the last frame while the workspace closes; stop its work immediately.
+                if (!active) return@produceState
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    val cache = ConversationFileCache()
+                    value = null
+                    try {
+                        conversationFileWorkspaceChanges(context, sessionId)
+                            .coalesceConversationFileChanges()
+                            .map {
+                                val changes =
+                                    captureConversationFileSessions(
+                                        AssistantState.sessions.filter { it.id == sessionId },
+                                    )
+                                withContext(Dispatchers.Default) {
+                                    cache.prepareWork(
+                                        changes.map {
+                                            // This page keeps the whole current conversation.
+                                            ConversationFilesSession(
+                                                it.id,
+                                                it.title,
+                                                it.messages.entries,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                            .collectLatest { candidates ->
+                                if (BackupRestoreEvents.revision.value != restoreRevision)
+                                    return@collectLatest
+                                try {
+                                    val loaded =
+                                        withContext(Dispatchers.IO) {
+                                            cache
+                                                .loadWork(context, candidates)
+                                                // FilePreviewState opens metadata-backed files
+                                                // only.
+                                                .filterNot { it.legacyImage }
+                                                .sortedByDescending { it.updatedAt }
+                                                .map {
+                                                    LocalAttachment(
+                                                        it.id,
+                                                        it.workSession,
+                                                        it.name,
+                                                        it.mime,
+                                                        it.size,
+                                                    )
+                                                }
+                                        }
+                                    if (BackupRestoreEvents.revision.value == restoreRevision)
+                                        value = Result.success(loaded)
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (error: Exception) {
+                                    if (BackupRestoreEvents.revision.value == restoreRevision)
+                                        value = Result.failure(error)
+                                }
+                            }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        if (BackupRestoreEvents.revision.value == restoreRevision)
+                            value = Result.failure(error)
+                    }
                 }
+            }
         }
+    val files = result?.getOrNull().orEmpty()
+    // Capture load state for the lazy item: loading and failure both have an empty file list.
+    val loading = result == null
+    val failed = result?.isFailure == true
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding =
@@ -262,11 +287,19 @@ internal fun WorkspaceFiles(sessionId: String) {
     ) {
         item {
             Text("会话文件", Modifier.padding(vertical = 14.dp), fontSize = 17.sp)
-            if (files == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else if (files.orEmpty().isEmpty())
-                Text("本会话的附件和 Agent 发布的文件会显示在这里。", color = WhaleMuted, fontSize = 13.sp)
+            when {
+                loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                failed -> {
+                    Text("暂时无法更新会话文件", color = WhaleMuted, fontSize = 13.sp)
+                }
+                files.isEmpty() ->
+                    Text("本会话已发送的附件和 Agent 明确交付的文件会显示在这里。", color = WhaleMuted, fontSize = 13.sp)
+            }
+            DshaTonalButton({ retry++ }, Modifier.padding(vertical = 8.dp)) {
+                DshaButtonLabel(if (failed) "重试" else "刷新")
+            }
         }
-        items(files.orEmpty(), key = { it.id }) { file ->
+        items(files, key = { it.id }) { file ->
             SettingsLink(
                 when {
                     file.isPreviewImage -> AppIcons.Image
@@ -283,7 +316,7 @@ internal fun WorkspaceFiles(sessionId: String) {
 }
 
 @Composable
-private fun AttachmentPreview(
+internal fun AttachmentPreview(
     file: LocalAttachment,
     modifier: Modifier,
     closeImage: (() -> Unit)? = null,
@@ -293,14 +326,26 @@ private fun AttachmentPreview(
     val store = remember(context) { AttachmentStore(context) }
     var settings by remember(id) { mutableStateOf(false) }
     val content by
-        produceState<Result<File>?>(null, id) {
-            value = withContext(Dispatchers.IO) { runCatching { store.file(id) } }
+        key(store, id) {
+            produceState<Result<File>?>(null) {
+                try {
+                    val loaded = withContext(Dispatchers.IO) { store.file(id) }
+                    currentCoroutineContext().ensureActive()
+                    value = Result.success(loaded)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    value = Result.failure(error)
+                }
+            }
         }
-    Surface(modifier, color = Color(0xFFFAF9F6)) {
+    val pageColor = MaterialTheme.colorScheme.surfaceContainerLow
+    Surface(modifier, color = pageColor) {
         FadingHeaderLayout(
             height = LocalWorkspaceTopInset.current + 54.dp,
             sharedTop = LocalWorkspaceTopInset.current,
-            color = Color(0xFFFAF9F6),
+            color = pageColor,
             header = {
                 Column {
                     Spacer(Modifier.height(LocalWorkspaceTopInset.current))
@@ -398,6 +443,8 @@ private fun AttachmentPreview(
                         Text("文件已不可用", Modifier.align(Alignment.Center), color = WhaleMuted)
                     file.isPreviewImage ->
                         Box(Modifier.padding(top = topInset)) { ImagePreview(data) }
+                    file.mime.startsWith("audio/") ->
+                        AudioPreview(data, Modifier.align(Alignment.Center))
                     file.mime == "application/pdf" -> PdfPreview(data, topInset)
                     else -> TextDocumentPreview(store, file, topInset)
                 }
@@ -405,6 +452,109 @@ private fun AttachmentPreview(
         }
     }
 }
+
+@Composable
+private fun AudioPreview(file: File, modifier: Modifier) {
+    var player by remember(file) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var playing by remember(file) { mutableStateOf(false) }
+    var failed by remember(file) { mutableStateOf(false) }
+    var duration by remember(file) { mutableIntStateOf(0) }
+    var position by remember(file) { mutableIntStateOf(0) }
+    var scrub by remember(file) { mutableStateOf<Float?>(null) }
+    DisposableEffect(file) {
+        val media = android.media.MediaPlayer()
+        media.setOnPreparedListener {
+            duration = it.duration.coerceAtLeast(0)
+            player = it
+        }
+        media.setOnCompletionListener {
+            playing = false
+            position = 0
+            it.seekTo(0)
+        }
+        media.setOnErrorListener { _, _, _ ->
+            failed = true
+            playing = false
+            player = null
+            true
+        }
+        runCatching {
+            file.inputStream().use { media.setDataSource(it.fd) }
+            media.prepareAsync()
+        }
+            .onFailure { failed = true }
+        onDispose {
+            media.setOnCompletionListener(null)
+            media.setOnPreparedListener(null)
+            media.setOnErrorListener(null)
+            media.release()
+        }
+    }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, player) {
+        val observer =
+            androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && playing) {
+                    player?.pause()
+                    playing = false
+                }
+            }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(playing, player) {
+        while (playing) {
+            position = player?.currentPosition?.coerceIn(0, duration) ?: 0
+            kotlinx.coroutines.delay(120)
+        }
+    }
+    Column(modifier.widthIn(max = 330.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            DshaIconButton(
+                label = if (playing) "停止播放" else "播放语音",
+                onClick = {
+                    player?.let {
+                        if (playing) {
+                            it.pause()
+                            it.seekTo(0)
+                            position = 0
+                        } else it.start()
+                        playing = !playing
+                    }
+                },
+                enabled = player != null,
+            ) {
+                Icon(if (playing) AppIcons.Stop else AppIcons.Play, null)
+            }
+            Text(
+                if (failed) "音频无法播放"
+                else audioTime((scrub?.toInt() ?: position)) + " / " + audioTime(duration),
+                style = PrismTypography.footnote,
+                color = WhaleMuted,
+            )
+        }
+        CleanSlider(
+            value = scrub ?: position.toFloat(),
+            onValueChange = { scrub = it },
+            valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+            enabled = player != null && duration > 0,
+            modifier = Modifier.fillMaxWidth().testTag("audio-seek"),
+            showStepButtons = false,
+            label = "音频播放进度",
+            valueDescription = audioTime(scrub?.toInt() ?: position) + " / " + audioTime(duration),
+            onValueChangeCancelled = { scrub = null },
+            onValueChangeFinished = {
+                scrub?.toInt()?.let {
+                    player?.seekTo(it)
+                    position = it
+                }
+                scrub = null
+            },
+        )
+    }
+}
+
+private fun audioTime(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
 @Composable
 private fun ImagePreview(file: File) {
@@ -487,130 +637,286 @@ private fun ImagePreview(file: File) {
         }
 }
 
-@Composable
-private fun PdfPreview(file: File, topInset: androidx.compose.ui.unit.Dp) {
-    var count by remember(file) { mutableIntStateOf(0) }
-    var error by remember(file) { mutableStateOf("") }
-    LaunchedEffect(file) {
-        runCatching {
-            withContext(Dispatchers.IO) {
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use {
-                    PdfRenderer(it).use { pdf -> pdf.pageCount.coerceAtMost(500) }
-                }
-            }
-        }
-            .onSuccess { count = it }
-            .onFailure { error = "PDF 无法预览，可能已加密或损坏。可通过右上角打开原文件。" }
-    }
-    if (error.isNotBlank()) Text(error, Modifier.padding(24.dp), color = WhaleMuted)
-    else
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding =
-                PaddingValues(start = 14.dp, end = 14.dp, top = topInset + 14.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            items((0 until count).toList()) { index ->
-                val bitmap by
-                    produceState<Bitmap?>(null, file, index) {
-                        value =
-                            withContext(Dispatchers.IO) {
-                                runCatching {
-                                    ParcelFileDescriptor.open(
-                                            file,
-                                            ParcelFileDescriptor.MODE_READ_ONLY,
-                                        )
-                                        .use { descriptor ->
-                                            PdfRenderer(descriptor).use { pdf ->
-                                                pdf.openPage(index).use { page ->
-                                                    val scale =
-                                                        minOf(
-                                                            1200f / page.width.coerceAtLeast(1),
-                                                            1800f / page.height.coerceAtLeast(1),
-                                                        )
-                                                    Bitmap.createBitmap(
-                                                            (page.width * scale)
-                                                                .toInt()
-                                                                .coerceAtLeast(1),
-                                                            (page.height * scale)
-                                                                .toInt()
-                                                                .coerceAtLeast(1),
-                                                            Bitmap.Config.ARGB_8888,
-                                                        )
-                                                        .also {
-                                                            it.eraseColor(
-                                                                android.graphics.Color.WHITE,
-                                                            )
-                                                            page.render(
-                                                                it,
-                                                                null,
-                                                                null,
-                                                                PdfRenderer.Page
-                                                                    .RENDER_MODE_FOR_DISPLAY,
-                                                            )
-                                                        }
-                                                }
-                                            }
-                                        }
-                                }
-                                    .getOrNull()
-                            }
-                    }
-                Column {
-                    if (bitmap != null)
-                        Image(
-                            bitmap!!.asImageBitmap(),
-                            "PDF 第 ${index + 1} 页",
-                            Modifier.fillMaxWidth().background(Color.White),
-                        )
-                    else
-                        Box(
-                            Modifier.fillMaxWidth().height(240.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("载入第 ${index + 1} 页…", color = WhaleMuted)
-                        }
-                    Text(
-                        "${index + 1} / $count",
-                        fontSize = 10.sp,
-                        color = WhaleMuted,
-                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp),
-                    )
-                }
-            }
-        }
+private sealed interface PdfDocumentLoad {
+    data object Loading : PdfDocumentLoad
+
+    data class Ready(val document: PdfPreviewDocument, val pageCount: Int) : PdfDocumentLoad
+
+    data class Failed(val message: String) : PdfDocumentLoad
+}
+
+private sealed interface PdfPageLoad {
+    data object Loading : PdfPageLoad
+
+    data class Ready(val bitmap: Bitmap) : PdfPageLoad
+
+    data class Failed(val message: String) : PdfPageLoad
 }
 
 @Composable
-private fun TextDocumentPreview(
+internal fun PdfPreview(
+    file: File,
+    topInset: androidx.compose.ui.unit.Dp,
+    openDocument: (File) -> PdfPreviewDocument = { PdfPreviewDocument(it) },
+) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var retry by remember(file) { mutableIntStateOf(0) }
+    // A produceState key restarts its producer but does not reset its retained value.
+    // Recreate the entire state partition so old pages cannot appear in the next file.
+    key(file, retry, lifecycle) {
+        val loaded by
+            produceState<PdfDocumentLoad>(PdfDocumentLoad.Loading) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    var document: PdfPreviewDocument? = null
+                    value = PdfDocumentLoad.Loading
+                    try {
+                        val opened = openDocument(file)
+                        document = opened
+                        val count = withContext(Dispatchers.IO) { opened.pageCount() }
+                        currentCoroutineContext().ensureActive()
+                        value = PdfDocumentLoad.Ready(opened, count)
+                        awaitCancellation()
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: OutOfMemoryError) {
+                        currentCoroutineContext().ensureActive()
+                        value = PdfDocumentLoad.Failed("内存不足，暂时无法预览 PDF。可通过右上角打开原文件。")
+                    } catch (error: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        value = PdfDocumentLoad.Failed("PDF 无法预览，可能已加密或损坏。可通过右上角打开原文件。")
+                    } finally {
+                        document?.let { opened ->
+                            opened.requestClose()
+                            // Remove displayed references before waiting for in-flight native work.
+                            if (value is PdfDocumentLoad.Ready) value = PdfDocumentLoad.Loading
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                try {
+                                    opened.close()
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (error: Exception) {
+                                    android.util.Log.w(
+                                        "PdfPreview",
+                                        "Unable to close PDF renderer",
+                                        error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        when (val result = loaded) {
+            PdfDocumentLoad.Loading ->
+                Text(
+                    "正在读取 PDF…",
+                    Modifier.padding(start = 24.dp, top = topInset + 24.dp, end = 24.dp),
+                    color = WhaleMuted,
+                )
+            is PdfDocumentLoad.Failed ->
+                DocumentPreviewFailure(
+                    result.message,
+                    { retry++ },
+                    Modifier.padding(start = 24.dp, top = topInset + 24.dp, end = 24.dp),
+                )
+            is PdfDocumentLoad.Ready ->
+                key(result.document) {
+                    PdfDocumentPages(result.document, result.pageCount, topInset)
+                }
+        }
+    }
+}
+
+@Composable
+private fun PdfDocumentPages(
+    document: PdfPreviewDocument,
+    totalPages: Int,
+    topInset: androidx.compose.ui.unit.Dp,
+) {
+    val count = totalPages.coerceAtMost(500)
+    val scroll = rememberLazyListState()
+    val visiblePages by
+        remember(scroll) {
+            derivedStateOf {
+                scroll.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Int }.toSet()
+            }
+        }
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("pdf-pages"),
+        state = scroll,
+        contentPadding =
+            PaddingValues(start = 14.dp, end = 14.dp, top = topInset + 14.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (totalPages == 0) item { Text("PDF 没有可预览的页面。", color = WhaleMuted) }
+        if (totalPages > count)
+            item {
+                Text("仅预览前 $count 页，完整内容请打开原文件。", color = WhaleMuted, fontSize = 12.sp)
+            }
+        items(count, key = { it }) { index ->
+            PdfDocumentPage(document, index, count, index in visiblePages)
+        }
+    }
+}
+
+@Composable
+private fun PdfDocumentPage(
+    document: PdfPreviewDocument,
+    index: Int,
+    count: Int,
+    visible: Boolean,
+) {
+    var retry by remember(document, index) { mutableIntStateOf(0) }
+    // Keep only geometry in LazyColumn's saveable item state, never page pixels.
+    var aspect by rememberSaveable(document, index) { mutableFloatStateOf(0f) }
+    val loaded by
+        key(document, index, visible, retry) {
+            produceState<PdfPageLoad>(PdfPageLoad.Loading) {
+                if (!visible) return@produceState
+                // Assign inside IO: prompt cancellation during dispatcher return must not lose
+                // the only reference to an allocated, not-yet-published bitmap.
+                var unpublished: Bitmap? = null
+                try {
+                    withContext(Dispatchers.IO) { unpublished = document.render(index) }
+                    currentCoroutineContext().ensureActive()
+                    val bitmap = checkNotNull(unpublished)
+                    aspect = bitmap.width.toFloat() / bitmap.height
+                    value = PdfPageLoad.Ready(bitmap)
+                    unpublished = null
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: OutOfMemoryError) {
+                    currentCoroutineContext().ensureActive()
+                    value = PdfPageLoad.Failed("第 ${index + 1} 页预览内存不足，请重试或打开原文件。")
+                } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    value = PdfPageLoad.Failed("第 ${index + 1} 页无法载入，其他页面仍可查看。")
+                } finally {
+                    unpublished?.recycle()
+                }
+            }
+        }
+    val placeholder =
+        if (aspect > 0f) Modifier.fillMaxWidth().heightIn(min = 240.dp).aspectRatio(aspect)
+        else Modifier.fillMaxWidth().height(240.dp)
+    Column {
+        // No offscreen preloading. Each visible slot is at least 240dp tall; the number of
+        // retained images depends on viewport height, never on the document's page count.
+        when (val result = loaded) {
+            is PdfPageLoad.Ready ->
+                Image(
+                    result.bitmap.asImageBitmap(),
+                    "PDF 第 ${index + 1} 页",
+                    Modifier.fillMaxWidth().heightIn(min = 240.dp).background(Color.White),
+                )
+            PdfPageLoad.Loading ->
+                Box(
+                    placeholder,
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("载入第 ${index + 1} 页…", color = WhaleMuted)
+                }
+            is PdfPageLoad.Failed ->
+                DocumentPreviewFailure(
+                    result.message,
+                    { retry++ },
+                    Modifier.fillMaxWidth().heightIn(min = 240.dp).padding(20.dp),
+                    retryLabel = "重试此页",
+                )
+        }
+        // Published images can still be held by hardware draw commands. Release references
+        // on visibility/key changes and let Android collect them; never recycle drawn pixels.
+        Text(
+            "${index + 1} / $count",
+            fontSize = 10.sp,
+            color = WhaleMuted,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun DocumentPreviewFailure(
+    message: String,
+    retry: () -> Unit,
+    modifier: Modifier = Modifier,
+    retryLabel: String = "重试",
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(message, color = WhaleMuted)
+        DshaActionRow {
+            DshaTonalButton(retry) { DshaButtonLabel(retryLabel) }
+        }
+    }
+}
+
+@Composable
+internal fun TextDocumentPreview(
     store: AttachmentStore,
     file: LocalAttachment,
     topInset: androidx.compose.ui.unit.Dp,
 ) {
-    var content by remember(file.id) { mutableStateOf("") }
-    LaunchedEffect(file.id) {
-        content =
-            withContext(Dispatchers.IO) {
-                runCatching { store.text(file.id, 200000) }
-                    .getOrElse { it.message ?: "此格式暂不支持预览，可通过右上角打开原文件。" }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var retry by remember(store, file) { mutableIntStateOf(0) }
+    key(store, file, retry, lifecycle) {
+        val loaded by
+            produceState<Result<String>?>(null) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    value = null
+                    try {
+                        val text =
+                            withContext(Dispatchers.IO) {
+                                currentCoroutineContext().ensureActive()
+                                store.text(file.id, 200000).also {
+                                    currentCoroutineContext().ensureActive()
+                                }
+                            }
+                        currentCoroutineContext().ensureActive()
+                        value = Result.success(text)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        value = Result.failure(error)
+                    }
+                }
             }
-    }
-    SelectionContainer(Modifier.fillMaxSize()) {
-        Column(
-            Modifier.fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 22.dp, end = 22.dp, top = topInset + 22.dp, bottom = 22.dp)
-                .background(Color.White, ContinuousShape(18.dp))
-                .padding(20.dp),
-        ) {
-            if (file.name.substringAfterLast('.').lowercase() in setOf("docx", "xlsx", "pptx"))
-                Text(
-                    "文档内容预览 · 完整排版请打开原文件",
-                    fontSize = 11.sp,
-                    color = WhaleMuted,
-                    modifier = Modifier.padding(bottom = 16.dp),
-                )
-            Text(content.ifEmpty { "（空白文档）" }, fontSize = 14.sp, lineHeight = 23.sp)
+        SelectionContainer(Modifier.fillMaxSize()) {
+            Column(
+                Modifier.fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 22.dp, end = 22.dp, top = topInset + 22.dp, bottom = 22.dp)
+                    .background(MaterialTheme.colorScheme.surface, ContinuousShape(18.dp))
+                    .padding(20.dp),
+            ) {
+                if (file.name.substringAfterLast('.').lowercase() in setOf("docx", "xlsx", "pptx"))
+                    Text(
+                        "文档内容预览 · 完整排版请打开原文件",
+                        fontSize = 11.sp,
+                        color = WhaleMuted,
+                        modifier = Modifier.padding(bottom = 16.dp),
+                    )
+                val result = loaded
+                when {
+                    result == null -> Text("正在读取文档…", color = WhaleMuted)
+                    result.isFailure ->
+                        DocumentPreviewFailure(
+                            "文档无法预览\n${result.exceptionOrNull()?.message?.take(240) ?: "读取失败"}\n可通过右上角打开原文件。",
+                            { retry++ },
+                        )
+                    else -> {
+                        val text = result.getOrThrow()
+                        if (text.endsWith("\n…（内容已截断）"))
+                            Text(
+                                "仅显示前 200,000 个字符，完整内容请打开原文件。",
+                                color = WhaleMuted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(bottom = 12.dp),
+                            )
+                        Text(text.ifEmpty { "（空白文档）" }, fontSize = 14.sp, lineHeight = 23.sp)
+                    }
+                }
+            }
         }
     }
 }

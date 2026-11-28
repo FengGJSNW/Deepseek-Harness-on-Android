@@ -11,8 +11,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
@@ -35,6 +38,9 @@ internal fun EffortRail(
     modifier: Modifier,
     stops: List<EffortStop> = effortStops,
     enabled: Boolean = true,
+    label: String = "思考强度",
+    tag: String = "reasoning-slider",
+    speed: ApiSpeed = ApiSpeed.STANDARD,
 ) {
     val haptics = rememberUiHaptics()
     val preview by rememberUpdatedState(onPreview)
@@ -70,8 +76,11 @@ internal fun EffortRail(
     val selectedIndex =
         if (dragging) rawPosition.floatValue.roundToInt().coerceIn(0, last) else index
     val highlighted = effortMaxActive(selectedIndex, last)
-    val animate = foreground && enabled && !inspecting && motionAllowed
+    val animate =
+        foreground && enabled && !inspecting && motionAllowed && LocalAmbientMotionAllowed.current
     val elapsed = rememberStarProgress(animate && highlighted)
+    val flow = rememberEffortSpeedFlow(speed, animate)
+    val particles = rememberEffortParticleTransition(speed, highlighted, animate)
     val opacity by
         animateFloatAsState(
             if (highlighted) 1f else 0f,
@@ -105,12 +114,25 @@ internal fun EffortRail(
         }
     val insetPx = with(LocalDensity.current) { UiTuning.ReasoningThumbRadius.toPx() }
 
+    val tracking = if (enabled) LocalCarriedMenu.current else null
+    var rail by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    val target = remember { Any() }
     Canvas(
         modifier
-            .testTag("reasoning-slider")
+            .onGloballyPositioned { rail = it }
+            .menuPickTarget(tracking, target) {
+                val coords = rail?.takeIf { it.isAttached } ?: return@menuPickTarget
+                val x = coords.screenToLocal(tracking!!.finger).x
+                val next =
+                    (((x - insetPx) / (coords.size.width - 2 * insetPx).coerceAtLeast(1f)) * last)
+                        .roundToInt()
+                        .coerceIn(0, last)
+                commit(next)
+            }
+            .testTag(tag)
             .semantics {
                 if (!enabled) disabled()
-                contentDescription = "思考强度"
+                contentDescription = label
                 stateDescription = stops[selectedIndex].title + "，" + stops[selectedIndex].detail
                 progressBarRangeInfo =
                     ProgressBarRangeInfo(
@@ -236,40 +258,59 @@ internal fun EffortRail(
         val trackClip = effortTrackPath(trackRect)
         // The progress boundary follows the thumb centre; use the track's own capsule outline.
         // A second capsule ending at the thumb centre leaves a crescent exposed behind Low.
-        val fillClip =
-            Path.combine(
-                PathOperation.Intersect,
-                trackClip,
-                Path().apply { addRect(Rect(0f, cy - radius, thumb, cy + radius)) },
-            )
         drawPath(trackClip, Color(0xFFE8ECF3))
-        clipPath(fillClip) {
-            drawRect(Color(0xFF456BD0))
-            if (opacity > 0f) {
-                // Source: the Range translation is countered by 90% in MaxEffects.
-                val shift = ((fraction - 1) * size.width + insetPx - 2 * insetPx * fraction) * .1f
-                val bounds =
-                    Rect(
-                        shift - 1.dp.toPx(),
-                        cy - radius - 1.dp.toPx(),
-                        shift + size.width + 1.dp.toPx(),
-                        cy + radius + 1.dp.toPx(),
-                    )
-                maxPainter.draw(this, bounds, elapsed.value, reveal.value, opacity)
-                if (animate) drawEffortParticles(bounds, elapsed.value, opacity)
+        val flowAlpha = particles.streamAlpha.value
+        clipPath(trackClip) {
+            clipRect(right = thumb) {
+                drawRect(Color(0xFF456BD0))
+                if (opacity > 0f) {
+                    // Source: the Range translation is countered by 90% in MaxEffects.
+                    val shift =
+                        ((fraction - 1) * size.width + insetPx - 2 * insetPx * fraction) * .1f
+                    val bounds =
+                        Rect(
+                            shift - 1.dp.toPx(),
+                            cy - radius - 1.dp.toPx(),
+                            shift + size.width + 1.dp.toPx(),
+                            cy + radius + 1.dp.toPx(),
+                        )
+                    maxPainter.draw(this, bounds, elapsed.value, reveal.value, opacity)
+                    if (particles.floatingAlpha.value > 0f) {
+                        val shiftPx = particles.floatingShift.value * trackRect.height / 36f
+                        translate(left = shiftPx) {
+                            drawEffortParticles(
+                                bounds,
+                                elapsed.value,
+                                opacity * particles.floatingAlpha.value,
+                            )
+                        }
+                    }
+                }
+                if (flowAlpha > 0f) drawEffortSpeedBubbles(trackRect, flow.travel, flowAlpha)
             }
         }
-        repeat(stops.size) { tick ->
-            val color =
-                if (tick > selectedIndex) Color(0xFFADB2B8) else Color.White.copy(alpha = .3f)
-            drawCircle(
-                color.copy(alpha = color.alpha * (1f - opacity)),
-                2.dp.toPx(),
-                Offset(
-                    insetPx + (size.width - 2 * insetPx) * tick / last.coerceAtLeast(1).toFloat(),
-                    cy,
-                ),
-            )
+        clipPath(trackClip) {
+            repeat(stops.size) { tick ->
+                val color =
+                    if (tick > selectedIndex) Color(0xFFADB2B8) else Color.White.copy(alpha = .3f)
+                drawCircle(
+                    color.copy(
+                        alpha =
+                            color.alpha *
+                                (1f - opacity) *
+                                if (tick <= selectedIndex) particles.tickAlpha.value else 1f,
+                    ),
+                    2.dp.toPx() * if (tick <= selectedIndex) particles.tickScale.value else 1f,
+                    Offset(
+                        insetPx +
+                            (size.width - 2 * insetPx) * tick / last.coerceAtLeast(1).toFloat() +
+                            if (tick <= selectedIndex)
+                                particles.tickShift.value * trackRect.height / 36f
+                            else 0f,
+                        cy,
+                    ),
+                )
+            }
         }
         val center = Offset(thumb, cy)
         if (animate) drawEffortBurst(center, burst.value)

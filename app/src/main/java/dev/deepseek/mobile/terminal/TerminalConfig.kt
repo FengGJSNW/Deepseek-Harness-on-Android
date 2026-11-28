@@ -79,7 +79,7 @@ data class ReviewerConfig(val model: String, val timeoutSeconds: Int, val system
             """
                 .trimIndent()
 
-        val defaultText =
+        val previousDefaultText =
             legacyDefaultText.replace(
                 legacyDefaultText.substringAfter("system = '''").substringBeforeLast("'''"),
                 """
@@ -91,6 +91,11 @@ data class ReviewerConfig(val model: String, val timeoutSeconds: Int, val system
                 """
                     .trimIndent(),
             )
+
+        val defaultText = previousDefaultText.replace(
+            "删除、付款、发布、对外发送等影响需有对应的明确授权；上下文不足且无法判定时交由人审批。",
+            "任务需要的普通读取、编辑、构建、测试与可控清理按已有授权允许；项目敏感文件、用户隐私或严重设备影响交由人工审批。明确拒绝越权与无关破坏。",
+        )
     }
 }
 
@@ -106,8 +111,10 @@ class TerminalConfigStore(private val context: Context) {
             val customized =
                 level == "sandbox" &&
                     old.isFile &&
-                    JSONObject(old.readText()).toString() !=
-                        JSONObject(TerminalPolicy.defaults()).toString()
+                    JSONObject(old.readText()).toString() !in setOf(
+                        JSONObject(TerminalPolicy.defaults()).toString(),
+                        JSONObject(TerminalPolicy.legacyDefaults()).toString(),
+                    )
             val text =
                 if (customized)
                     old.readText()
@@ -122,9 +129,15 @@ class TerminalConfigStore(private val context: Context) {
             if (customized && !reviewer.exists() && oldReviewer.isFile)
                 write(reviewer, oldReviewer.readText())
         }
+        val oldDefaults = if (level == "sandbox") TerminalPolicy.legacySandboxDefaults()
+            else TerminalPolicy.legacyDefaults()
+        if (JSONObject(rules.readText()).toString() == JSONObject(oldDefaults).toString())
+            write(rules, if (level == "sandbox") TerminalPolicy.sandboxDefaults() else TerminalPolicy.defaults())
         if (
             !reviewer.exists() ||
-                reviewer.readText().trim() == ReviewerConfig.legacyDefaultText.trim()
+                reviewer.readText().trim() in setOf(
+                    ReviewerConfig.legacyDefaultText.trim(), ReviewerConfig.previousDefaultText.trim(),
+                )
         )
             write(reviewer, ReviewerConfig.defaultText)
         return TerminalSnapshot(level, rules.readText(), reviewer.readText())

@@ -84,7 +84,13 @@ class TerminalPolicy(text: String) {
     ): Inspection {
         if (depth >= 4) return Inspection(RuleDecision.DENY, listOf("嵌套命令超过审查深度"), null)
         if (paths.length() > 0) return inspect(command, cwd, workspace)
-        val plan = runCatching { CommandParser.parse(command) }.getOrNull()
+        val parsed = runCatching { CommandParser.parse(command) }
+        if (parsed.exceptionOrNull() is AssignmentWithoutCommand)
+            return Inspection(RuleDecision.DENY, listOf("环境赋值必须附属于具体命令，不能改变后续命令的环境"), null)
+        val plan = parsed.getOrNull()
+        if (plan == null && Regex("(?m)(?:^|[;|&])\\s*[A-Za-z_][A-Za-z0-9_]*=").containsMatchIn(command))
+            return Inspection(RuleDecision.DENY,
+                listOf("带环境赋值的复杂脚本无法安全重建，请拆成字面命令"), null)
         val hasHardRules =
             network == "deny" ||
                 (0 until commands.length()).any {
@@ -93,13 +99,30 @@ class TerminalPolicy(text: String) {
                 (0 until argumentRules.length()).any {
                     argumentRules.getJSONObject(it).getString("effect") == "deny"
                 }
+        val hasSensitiveRules =
+            network == "sensitive" ||
+                (0 until commands.length()).any {
+                    commands.getJSONObject(it).getString("effect") == "sensitive"
+                } ||
+                (0 until argumentRules.length()).any {
+                    argumentRules.getJSONObject(it).getString("effect") == "sensitive"
+                }
         if (plan == null)
             return Inspection(
-                if (hasHardRules) RuleDecision.DENY else RuleDecision.SENSITIVE,
-                listOf(if (hasHardRules) "存在禁止规则，无法完整审查的脚本必须拆分为字面命令" else "复杂脚本交由独立审查，不推断其文件行为"),
+                when {
+                    hasHardRules -> RuleDecision.DENY
+                    hasSensitiveRules -> RuleDecision.SENSITIVE
+                    else -> RuleDecision.ALLOW
+                },
+                listOf(when {
+                    hasHardRules -> "存在禁止规则，无法完整审查的脚本必须拆分为字面命令"
+                    hasSensitiveRules -> "存在敏感规则，无法完整审查的脚本需要人工确认"
+                    else -> "复杂脚本交由独立审查，不推断其文件行为"
+                }),
                 null,
             )
         var decision = RuleDecision.ALLOW
+        var requiresHuman = false
         val reasons = mutableListOf<String>()
         fun hit(effect: String, reason: String) {
             val next =
@@ -111,8 +134,107 @@ class TerminalPolicy(text: String) {
             if (next.ordinal > decision.ordinal) decision = next
             if (next != RuleDecision.ALLOW) reasons += reason
         }
-        for (simple in plan.commands) {
+        // Each state is a possible cwd and the previous command's success status.
+        var states = setOf(normalizePath(cwd, workspace) to true)
+        for ((index, simple) in plan.commands.withIndex()) {
             val name = simple.argv.first().substringAfterLast('/')
+            if (simple.assignments.isNotEmpty()) {
+                if (hasHardRules || hasSensitiveRules)
+                    hit("deny", "存在精细命令或网络规则，环境赋值可能改变命令行为，请移除前缀或使用逐项工具")
+                if (simple.assignments.any { unsafeEnvironmentName(it.name) })
+                    hit("deny", "此环境变量可能改变程序查找、加载或执行行为")
+                if (name in setOf("export", "readonly", "set", "unset", "eval", "exec", ".", "source", "alias", "trap", "command", "builtin", "env"))
+                    hit("deny", "环境赋值不能用于可能影响后续语句或转发执行的 shell 命令")
+            }
+            val previous = plan.commands.getOrNull(index - 1)
+            fun executes(success: Boolean) =
+                when (previous?.connector) {
+                    "&&" -> success
+                    "||" -> !success
+                    else -> true
+                }
+            val executing = states.filter { executes(it.second) }
+            val possibleCwds = executing.map { it.first }.toSet()
+            if (
+                name == "curl" &&
+                    actualOptions(
+                            simple.argv.drop(1),
+                            setOf(
+                                "-o",
+                                "--output",
+                                "-T",
+                                "--upload-file",
+                                "-d",
+                                "--data",
+                                "--data-binary",
+                            ),
+                        )
+                        .any {
+                            it == "-k" || it == "--insecure"
+                        }
+            )
+                hit("sensitive", "下载时关闭了 HTTPS 证书核验")
+            if (unverifiedPackageInstall(name, simple.argv.drop(1))) {
+                requiresHuman = true
+                hit("sensitive", "安装时跳过包签名或 HTTPS 证书核验，需要人工确认")
+            }
+            if (
+                name in setOf("sh", "bash") &&
+                    simple.argv.drop(1).all { it == "-s" } &&
+                    previous?.connector == "|" &&
+                    previous.argv.first().substringAfterLast('/') in setOf("curl", "wget")
+            ) {
+                requiresHuman = true
+                hit("sensitive", "联网响应直接交给 shell 执行，需要确认代码来源")
+            }
+            if (
+                name == "rm" &&
+                    simple.argv.drop(1).any { target ->
+                        possibleCwds.any { directory ->
+                            normalizePath(target, directory) in
+                                setOf("/", "/bin", "/etc", "/usr", "/var")
+                        }
+                    }
+            )
+                hit("deny", "拒绝删除 Sandbox 根目录或系统目录")
+            if (name == "curl") {
+                for (source in curlFileSources(simple.argv.drop(1))) for (directory in
+                    possibleCwds) {
+                    val path = normalizePath(source, directory)
+                    val basename = path.substringAfterLast('/')
+                    val privateKey =
+                        path.contains("/.ssh/") &&
+                            basename.startsWith("id_") &&
+                            !basename.endsWith(".pub")
+                    val credentials =
+                        path.endsWith("/.env") ||
+                            path.endsWith("/.aws/credentials") ||
+                            path.endsWith("/.config/gcloud/application_default_credentials.json")
+                    if (privateKey || credentials) {
+                        requiresHuman = true
+                        hit("sensitive", "联网请求可能发送私钥或凭据文件，需要人工确认")
+                    }
+                }
+            }
+            if (name == "rm" && simple.argv.drop(1).any {
+                    it == "--recursive" || (it.startsWith("-") && !it.startsWith("--") &&
+                        (it.contains('r') || it.contains('R')))
+                } && simple.argv.drop(1).filterNot { it.startsWith('-') }.any { target ->
+                    possibleCwds.any { directory -> within(workspace, normalizePath(target, directory)) }
+                }) {
+                requiresHuman = true
+                hit("sensitive", "递归删除工作区或其上级目录需要人工确认")
+            }
+            if (name in known && runCatching {
+                    possibleCwds.any { directory ->
+                        pathUses(simple, directory).any {
+                            sensitiveCommandPath(it, simple, directory)
+                        }
+                    }
+                }.getOrDefault(false)) {
+                requiresHuman = true
+                hit("sensitive", "涉及项目敏感文件或用户隐私，需要人工确认")
+            }
             for (i in 0 until commands.length()) {
                 val rule = commands.getJSONObject(i)
                 if (rule.getString("name") == name)
@@ -130,17 +252,41 @@ class TerminalPolicy(text: String) {
                     hit(rule.getString("effect"), rule.optString("reason", "命中参数规则"))
             }
             if (name in networkCommands) hit(network, "命中联网规则")
+            if (hasHardRules && simple.argv.first().contains('/')) hit("deny", "存在禁止规则，无法信任指定路径的程序")
             if (
                 name in setOf("sh", "bash", "su") &&
                     simple.argv.size >= 3 &&
                     simple.argv[1] in setOf("-c", "-lc")
             ) {
-                val nested = inspectSandboxDepth(simple.argv[2], cwd, workspace, depth + 1)
-                if (nested.decision.ordinal > decision.ordinal) decision = nested.decision
-                reasons += nested.reasons
-            } else if (hasHardRules && name !in known) hit("deny", "存在禁止规则，未建模程序无法保证不会间接调用被禁止的命令")
+                for (directory in possibleCwds) {
+                    val nested =
+                        inspectSandboxDepth(simple.argv[2], directory, workspace, depth + 1)
+                    if (nested.decision.ordinal > decision.ordinal) decision = nested.decision
+                    reasons += nested.reasons
+                    requiresHuman = requiresHuman || nested.requiresHuman
+                }
+            } else if (
+                hasHardRules &&
+                    (name !in known || simple.argv.first().contains('/') || !validOptions(simple))
+            ) {
+                hit("deny", "存在禁止规则，未建模的程序或参数无法保证不会间接调用被禁止的命令")
+            }
+            val nextStates = states.filterNot { executes(it.second) }.toMutableSet()
+            val pipeline = previous?.connector == "|" || simple.connector == "|"
+            for ((directory) in executing) {
+                if (name == "cd" && simple.argv.size == 2 && !pipeline) {
+                    nextStates.add(normalizePath(simple.argv[1], directory) to true)
+                    nextStates.add(directory to false)
+                } else {
+                    nextStates.add(directory to true)
+                    nextStates.add(directory to false)
+                }
+            }
+            if (nextStates.size > 128)
+                return Inspection(RuleDecision.DENY, listOf("目录分支过多，无法审查相对路径"), null)
+            states = nextStates
         }
-        return Inspection(decision, reasons.distinct(), plan)
+        return Inspection(decision, reasons.distinct(), plan, requiresHuman)
     }
 
     private fun inspectAtDepth(
@@ -153,6 +299,7 @@ class TerminalPolicy(text: String) {
         if (depth > 3) return Inspection(RuleDecision.DENY, listOf("解释器嵌套超过3层，请拆分命令"), null)
         val reasons = mutableListOf<String>()
         var decision = RuleDecision.ALLOW
+        var requiresHuman = false
         fun hit(effect: String, reason: String) {
             val next =
                 when (effect) {
@@ -172,10 +319,13 @@ class TerminalPolicy(text: String) {
         var current = normalizePath(cwd, workspace)
         for (c in plan.commands) {
             val name = c.argv.first()
+            if (c.assignments.isNotEmpty())
+                hit("deny", "此受限终端不支持命令前置环境赋值；请使用 Sandbox 执行")
             if (name in setOf("sh", "su") && c.argv.size == 3 && c.argv[1] == "-c") {
                 val nested = inspectAtDepth(c.argv[2], current, workspace, depth + 1, canonicalize)
                 if (nested.decision.ordinal > decision.ordinal) decision = nested.decision
                 reasons.addAll(nested.reasons.map { "$name -c：$it" })
+                requiresHuman = requiresHuman || nested.requiresHuman
             }
             if (name == "ssh-keygen" && "-t" in c.argv) hit("sensitive", "生成 SSH 私钥，需确认目标文件和用户意图")
             if (!validOptions(c)) hit("deny", "$name 包含未建模的选项或参数；请使用明确的基础文件命令")
@@ -220,6 +370,15 @@ class TerminalPolicy(text: String) {
             ) {
                 hit("deny", "$name 包含尚未建模的参数，请拆分为明确的文件命令")
             }
+            if (name == "rm" && c.argv.drop(1).any {
+                    it == "--recursive" || (it.startsWith("-") && !it.startsWith("--") &&
+                        (it.contains('r') || it.contains('R')))
+                } && c.argv.drop(1).filterNot { it.startsWith('-') }.any {
+                    within(workspace, normalizePath(it, current))
+                }) {
+                requiresHuman = true
+                hit("sensitive", "递归删除工作区或其上级目录需要人工确认")
+            }
             val uses =
                 try {
                     pathUses(c, current)
@@ -230,6 +389,10 @@ class TerminalPolicy(text: String) {
                     emptyList()
                 }
             for (use in uses) {
+                if (sensitiveCommandPath(use, c, current)) {
+                    requiresHuman = true
+                    hit("sensitive", "涉及项目敏感文件或用户隐私，需要人工确认")
+                }
                 for (i in 0 until paths.length()) paths.getJSONObject(i).let {
                     val configured = it.getString("path").replace("\${workspace}", workspace)
                     val parent = canonicalize(normalizePath(configured, workspace))
@@ -253,42 +416,100 @@ class TerminalPolicy(text: String) {
                 current = normalizePath(c.argv.getOrElse(1) { workspace }, current)
             }
         }
-        return Inspection(decision, reasons.distinct(), plan)
+        return Inspection(decision, reasons.distinct(), plan, requiresHuman)
     }
 
-    /**
-     * Similar grants deliberately match exact argv, cwd and redirects, never a bare command prefix.
-     */
+    private fun unsafeEnvironmentName(name: String): Boolean =
+        name in setOf(
+            "PATH", "HOME", "IFS", "ENV", "BASH_ENV", "CDPATH", "SHELLOPTS", "BASHOPTS",
+            "GLOBIGNORE", "PROMPT_COMMAND", "PYTHONPATH", "PYTHONHOME", "NODE_PATH",
+            "NODE_OPTIONS", "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "JAVA_TOOL_OPTIONS",
+            "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "GIT_EXEC_PATH", "GIT_CONFIG", "SSH_AUTH_SOCK",
+        ) || name.startsWith("LD_") || name.startsWith("DYLD_") ||
+            name.startsWith("BASH_FUNC_") || name.startsWith("GIT_CONFIG_")
+
+    private fun sensitiveCommandPath(use: PathUse, command: SimpleCommand, cwd: String): Boolean {
+        if (use.path == cwd && use.permissions == "rx") return false
+        if (command.argv.first() == "cd" && command.redirects.none {
+                normalizePath(it.path, cwd) == use.path
+            }) return false
+        return sensitivePath(use)
+    }
+
+    private fun sensitivePath(use: PathUse): Boolean {
+        if (use.permissions.none { it == 'r' || it == 'w' }) return false
+        val path = use.path.lowercase()
+        val name = path.substringAfterLast('/')
+        return name == ".env" || name.startsWith(".env.") ||
+            name in setOf("agents.md", "claude.md", "credentials", "id_rsa", "id_ed25519",
+                ".npmrc", ".pypirc", ".netrc", ".git-credentials", "application_default_credentials.json") ||
+            name.endsWith(".pem") || name.endsWith(".p12") || name.endsWith(".keystore") ||
+            path.endsWith("/.ssh") || path.contains("/.ssh/") ||
+            path.endsWith("/.aws") || path.contains("/.aws/") ||
+            path.endsWith("/.git") || path.endsWith("/.git/config") ||
+            ('w' in use.permissions && (path.contains("/.git/hooks/") || path.contains("/.github/workflows/"))) ||
+            path.startsWith("/sdcard/") ||
+            path.startsWith("/storage/")
+    }
+
     /**
      * Path-only inspection for native shared-memory operations; never pretend to run a shell
      * command.
      */
     fun inspectPaths(uses: List<PathUse>, workspace: String): Inspection {
         var decision = RuleDecision.ALLOW
+        var requiresHuman = false
         val reasons = mutableListOf<String>()
-        for (use in uses) for (i in 0 until paths.length()) {
-            val rule = paths.getJSONObject(i)
-            val parent =
-                normalizePath(rule.getString("path").replace("\${workspace}", workspace), workspace)
+        for (use in uses) {
             val target = normalizePath(use.path, workspace)
-            val matches =
-                if (rule.optBoolean("recursive", true)) within(target, parent) else target == parent
-            if (matches && use.permissions.any { it in rule.getString("permissions") }) {
-                val effect =
-                    when (rule.getString("effect")) {
+            if (sensitivePath(use.copy(path = target))) {
+                requiresHuman = true
+                if (decision == RuleDecision.ALLOW) decision = RuleDecision.SENSITIVE
+                reasons.add("涉及项目敏感文件或用户隐私，需要人工确认")
+            }
+            for (i in 0 until paths.length()) {
+                val rule = paths.getJSONObject(i)
+                val parent = normalizePath(
+                    rule.getString("path").replace("\${workspace}", workspace), workspace,
+                )
+                val matches = if (rule.optBoolean("recursive", true)) within(target, parent)
+                    else target == parent
+                if (matches && use.permissions.any { it in rule.getString("permissions") }) {
+                    val effect = when (rule.getString("effect")) {
                         "deny" -> RuleDecision.DENY
                         "sensitive" -> RuleDecision.SENSITIVE
                         else -> RuleDecision.ALLOW
                     }
-                if (effect.ordinal > decision.ordinal) decision = effect
-                if (effect != RuleDecision.ALLOW) reasons.add(rule.optString("reason", "命中记忆路径规则"))
+                    if (effect.ordinal > decision.ordinal) decision = effect
+                    if (effect != RuleDecision.ALLOW)
+                        reasons.add(rule.optString("reason", "命中路径规则"))
+                }
             }
         }
-        return Inspection(decision, reasons.distinct(), null)
+        return Inspection(decision, reasons.distinct(), null, requiresHuman)
     }
 
-    fun grantKey(session: String, snapshot: TerminalSnapshot, cwd: String, plan: CommandPlan) =
-        sha256("$session\n${snapshot.digest}\n$cwd\n${plan.shell()}")
+    data class SimilarPreview(val key: String, val lines: Int, val path: String)
+
+    /** Both supported backends enforce the same regular-file and bounded-preview constraints. */
+    fun similarPreview(
+        scope: String,
+        snapshot: TerminalSnapshot,
+        cwd: String,
+        workspace: String,
+        plan: CommandPlan?,
+    ): SimilarPreview? {
+        if (snapshot.level !in setOf("isolated", "sandbox")) return null
+        val command = plan?.commands?.singleOrNull() ?: return null
+        if (command.argv.size != 4 || command.argv[0] != "head" ||
+            command.argv[1] != "-n" || command.redirects.isNotEmpty() ||
+            command.assignments.isNotEmpty()) return null
+        val lines = command.argv[2].toIntOrNull()?.takeIf { it in 1..100 } ?: return null
+        val path = normalizePath(command.argv[3], cwd)
+        if (!within(path, workspace) || path.substringAfterLast('/') !in setOf("AGENTS.md", "CLAUDE.md"))
+            return null
+        return SimilarPreview(sha256("preview-v1\n$scope\n${snapshot.digest}\n$cwd\n$path"), lines, path)
+    }
 
     companion object {
         private val effects = setOf("allow", "sensitive", "deny")
@@ -388,6 +609,95 @@ class TerminalPolicy(text: String) {
                 "false" to "",
                 "sleep" to "",
             )
+
+        // Skip option values so a filename or repository is not treated as a flag.
+        private fun actualOptions(args: List<String>, takesValue: Set<String>): List<String> {
+            val result = mutableListOf<String>()
+            var index = 0
+            while (index < args.size) {
+                val arg = args[index++]
+                if (arg == "--") break
+                result.add(arg)
+                if (arg in takesValue && index < args.size) index++
+            }
+            return result
+        }
+
+        private fun unverifiedPackageInstall(name: String, args: List<String>): Boolean {
+            if (name == "apk") {
+                val options =
+                    actualOptions(
+                        args,
+                        setOf(
+                            "-X",
+                            "--repository",
+                            "--root",
+                            "--keys-dir",
+                            "--arch",
+                            "--cache-dir",
+                        ),
+                    )
+                return "add" in options && "--allow-untrusted" in options
+            }
+            val pipArgs =
+                when {
+                    name == "pip" || name == "pip3" -> args
+                    name in setOf("python", "python3") &&
+                        args.size >= 2 &&
+                        args[0] == "-m" &&
+                        args[1] == "pip" -> args.drop(2)
+                    else -> return false
+                }
+            val options =
+                actualOptions(
+                    pipArgs,
+                    setOf(
+                        "-t",
+                        "--target",
+                        "-r",
+                        "--requirement",
+                        "-i",
+                        "--index-url",
+                        "--extra-index-url",
+                        "--prefix",
+                        "--root",
+                    ),
+                )
+            return "install" in options &&
+                options.any {
+                    it == "--trusted-host" || it.startsWith("--trusted-host=")
+                }
+        }
+
+        private fun curlFileSources(args: List<String>): List<String> {
+            val sources = mutableListOf<String>()
+            var index = 0
+            while (index < args.size) {
+                val arg = args[index++]
+                if (arg == "--") break
+                val upload = arg == "-T" || arg == "--upload-file"
+                val data = arg in setOf("-d", "--data", "--data-binary", "--data-ascii")
+                val value =
+                    when {
+                        upload || data -> args.getOrNull(index++)
+                        arg.startsWith("--upload-file=") -> arg.substringAfter('=')
+                        arg.startsWith("-T") && arg.length > 2 -> arg.substring(2)
+                        arg.startsWith("--data=") ||
+                            arg.startsWith("--data-binary=") ||
+                            arg.startsWith("--data-ascii=") -> arg.substringAfter('=')
+                        arg.startsWith("-d") && arg.length > 2 -> arg.substring(2)
+                        else -> null
+                    } ?: continue
+                val isUpload =
+                    upload ||
+                        arg.startsWith("--upload-file=") ||
+                        (arg.startsWith("-T") && arg.length > 2)
+                if (isUpload && value != "-") sources.add(value)
+                else if (!isUpload && value.startsWith('@') && value != "@-")
+                    sources.add(value.drop(1))
+            }
+            return sources
+        }
 
         private fun validOptions(c: SimpleCommand): Boolean {
             val name = c.argv[0]
@@ -534,28 +844,27 @@ class TerminalPolicy(text: String) {
                 .put("arguments", JSONArray())
                 .toString(2)
 
+        fun legacyDefaults(): String = JSONObject(defaults())
+            .put(
+                "commands",
+                JSONArray()
+                    .put(JSONObject().put("name", "rm").put("effect", "sensitive")
+                        .put("reason", "删除文件需要批准"))
+                    .put(JSONObject().put("name", "chmod").put("effect", "sensitive")
+                        .put("reason", "修改文件权限")),
+            ).toString(2)
+
+        fun legacySandboxDefaults(): String = JSONObject(legacyDefaults())
+            .put("network", "allow").put("paths", JSONArray()).put("arguments", JSONArray())
+            .toString(2)
+
         fun defaults(): String =
             JSONObject()
                 .put("version", 1)
                 .put("timeout_seconds", 30)
                 .put("output_bytes", 65536)
                 .put("network", "sensitive")
-                .put(
-                    "commands",
-                    JSONArray()
-                        .put(
-                            JSONObject()
-                                .put("name", "rm")
-                                .put("effect", "sensitive")
-                                .put("reason", "删除文件需要批准"),
-                        )
-                        .put(
-                            JSONObject()
-                                .put("name", "chmod")
-                                .put("effect", "sensitive")
-                                .put("reason", "修改文件权限"),
-                        ),
-                )
+                .put("commands", JSONArray())
                 .put(
                     "paths",
                     JSONArray(

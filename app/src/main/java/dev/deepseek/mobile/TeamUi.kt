@@ -286,7 +286,7 @@ internal fun TeamConversation(work: AgentWork) {
                         Text(
                             statusName(work.status) +
                                 " · " +
-                                (if (work.model == "deepseek-flash") "Flash" else "Pro") +
+                                (ApiModels.find(work.model)?.shortTitle ?: work.model) +
                                 " · " +
                                 work.effort,
                             fontSize = 12.sp,
@@ -295,7 +295,7 @@ internal fun TeamConversation(work: AgentWork) {
                     }
                     if (work.status == "running")
                         DshaTextButton(onClick = { AgentService.current?.stopChild(work.id) }) {
-                            Text("停止")
+                            DshaButtonLabel("停止")
                         }
                 }
             }
@@ -313,6 +313,7 @@ internal fun TeamConversation(work: AgentWork) {
                     showHeader = false,
                     owner = work.id,
                     completed = work.status == "done",
+                    taskStatus = work.status,
                 )
             }
         }

@@ -1,7 +1,6 @@
 package dev.deepseek.mobile.proxy
 
 import android.content.Context
-import android.content.Intent
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
@@ -60,6 +59,10 @@ internal class FlClashRuntime private constructor(private val context: Context) 
                                 }
                                 checkRequest(request)
                                 true
+                            }
+                            "openSessionDrawer" -> {
+                                dev.deepseek.mobile.MainActivity.drawerRequested.value = true
+                                null
                             }
                             "bootstrap" -> {
                                 MihomoManager.get(context).stop()
@@ -142,22 +145,6 @@ internal class FlClashRuntime private constructor(private val context: Context) 
                 }
             }
         }
-    }
-
-    fun open() {
-        val activity = dev.deepseek.mobile.MainActivity.current?.takeUnless { it.isFinishing }
-        val host = activity ?: context
-        val intent = Intent(host, com.follow.clash.MainActivity::class.java)
-        if (activity == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        host.startActivity(
-            intent,
-            android.app.ActivityOptions.makeCustomAnimation(
-                    host,
-                    dev.deepseek.mobile.R.anim.dsha_scene_enter,
-                    dev.deepseek.mobile.R.anim.dsha_scene_exit,
-                )
-                .toBundle(),
-        )
     }
 
     fun terminalPort(): Int? = activePort

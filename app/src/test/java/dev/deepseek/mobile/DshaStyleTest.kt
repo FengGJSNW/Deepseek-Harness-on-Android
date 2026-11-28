@@ -27,6 +27,7 @@ import dev.deepseek.mobile.workflow.WorkMode
 import dev.deepseek.mobile.workflow.WorkPlan
 import java.io.File
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,6 +42,13 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class DshaStyleTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Before
+    fun useSoftwareWindow() {
+        // Robolectric has no render thread to finish GraphicsLayer image readback.
+        // Exercise the real software-window fallback here; device tests cover GPU handoff.
+        ui.activity.window.decorView.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+    }
 
     private fun screen(content: @Composable () -> Unit) {
         ui.setContent {
@@ -80,8 +88,11 @@ class DshaStyleTest {
         WorkspaceState.reset()
         val petEnabled = AssistantState.petEnabled
         AssistantState.petEnabled = false
-        ui.runOnUiThread { WindowCompat.setDecorFitsSystemWindows(ui.activity.window, false) }
-        ui.setContent { FishApp() }
+        ui.runOnUiThread {
+            SettingsPreferences.load(ui.activity)
+            WindowCompat.setDecorFitsSystemWindows(ui.activity.window, false)
+        }
+        ui.setContent { MenuOverlayHost { FishApp() } }
         ui.waitUntil(20000) { DshaFonts.ready }
         ui.runOnIdle {
             val root = ui.activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
@@ -103,51 +114,94 @@ class DshaStyleTest {
         ui.onNodeWithContentDescription("返回会话").performClick()
         ui.onNodeWithContentDescription("会话列表").performClick()
         ui.onNodeWithContentDescription("项目操作：界面项目").assertIsDisplayed()
-        ui.onNodeWithContentDescription("会话操作：界面微调").assertIsDisplayed()
+        ui.onNodeWithContentDescription("更多：界面微调").assertIsDisplayed()
         val footer = ui.onNodeWithTag("drawer-bottom-actions").fetchSemanticsNode().boundsInRoot
         val newChat = ui.onNodeWithTag("drawer-new-chat").fetchSemanticsNode().boundsInRoot
         val settings = ui.onNodeWithContentDescription("设置").fetchSemanticsNode().boundsInRoot
         assertTrue(newChat.left < settings.left)
         assertTrue(newChat.top >= footer.top)
-        ui.onNodeWithText("FlClash").assertIsDisplayed()
-        ui.onNodeWithText("Sandbox").assertIsDisplayed()
+        ui.onNodeWithTag("drawer-toolbox").assertIsDisplayed()
+        ui.onNodeWithTag("drawer-files").assertIsDisplayed()
         assertTrue(
-            ui.onNodeWithText("Sandbox").fetchSemanticsNode().boundsInRoot.top >
-                ui.onNodeWithText("FlClash").fetchSemanticsNode().boundsInRoot.top,
+            ui.onNodeWithTag("drawer-files").fetchSemanticsNode().boundsInRoot.top >
+                ui.onNodeWithTag("drawer-toolbox").fetchSemanticsNode().boundsInRoot.top,
         )
-        ui.onNodeWithText("工具箱").assertDoesNotExist()
         capture("085-sidebar-glass")
         ui.onNodeWithContentDescription("搜索内容").performClick()
         ui.onNodeWithTag("drawer-search-field").assertIsDisplayed()
         capture("085-sidebar-search-open")
         ui.onNodeWithContentDescription("关闭搜索").performClick()
         ui.onNodeWithText("界面微调").performTouchInput { longClick() }
+        ui.onNodeWithTag("session-context-menu").assertDoesNotExist()
+        ui.onNodeWithContentDescription("更多：界面微调").performClick()
         ui.onNodeWithTag("session-context-menu").assertIsDisplayed()
         ui.onNodeWithText("重命名").performClick()
         ui.onNodeWithText("重命名对话").assertIsDisplayed()
         ui.onNodeWithText("取消").performClick()
-        ui.onNodeWithText("Sandbox").performTouchInput { click() }
+        ui.onNodeWithTag("drawer-toolbox").performClick()
+        ui.onNodeWithText("Clash").assertIsDisplayed()
+        ui.onNodeWithText("沙箱").assertIsDisplayed()
+        assertTrue(
+            ui.onNodeWithText("沙箱").fetchSemanticsNode().boundsInRoot.top >
+                ui.onNodeWithText("Clash").fetchSemanticsNode().boundsInRoot.top,
+        )
+        ui.onNodeWithText("沙箱").performTouchInput { click() }
         ui.onNodeWithText("创建 Sandbox").assertIsDisplayed()
         ui.onNodeWithContentDescription("返回").performClick()
+        ui.onNodeWithText("Clash").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.onNodeWithTag("drawer-toolbox").assertIsDisplayed()
         ui.onNodeWithContentDescription("设置").performClick()
         ui.onNodeWithText("外观").assertIsDisplayed()
         val page = ui.onNodeWithTag("settings-screen").fetchSemanticsNode().boundsInRoot
         val card = ui.onNodeWithTag("conversation-card").fetchSemanticsNode().boundsInRoot
-        assertEquals(28f, page.top - card.top, 1f)
-        assertEquals(24f, card.bottom - page.bottom, 1f)
-        ui.runOnIdle {
-            val bitmap = bitmap()
-            val x = card.center.x.toInt()
-            assertEquals(DshaSurface.page.toArgb(), bitmap.getPixel(x, (card.top + 8).toInt()))
-            assertEquals(DshaSurface.page.toArgb(), bitmap.getPixel(x, (page.top + 2).toInt()))
-            assertEquals(DshaSurface.page.toArgb(), bitmap.getPixel(x, (card.bottom - 8).toInt()))
-            bitmap.recycle()
+        assertEquals(0f, page.top - card.top, 1f)
+        val back = ui.onNodeWithContentDescription("返回").fetchSemanticsNode().boundsInRoot
+        assertTrue("返回按钮应避开状态栏", back.top >= card.top + 28f)
+        assertEquals(0f, card.bottom - page.bottom, 1f)
+        val previousBackground = ui.runOnIdle { SettingsPreferences.background }
+        fun backgroundSamples(mode: String): List<Int> {
+            ui.runOnIdle { SettingsPreferences.update("background", mode) }
+            return ui.runOnIdle {
+                val bitmap = bitmap()
+                try {
+                    val x = card.center.x.toInt()
+                    val pageArgb = DshaSurface.page.toArgb()
+                    val statusBackground = bitmap.getPixel(x, (card.top + 8).toInt())
+                    // Fluid pages begin with a transparent header, exposing the color
+                    // field under the status bar. Scrolling opacity has its own unit test.
+                    if (mode == "纯色") assertEquals(pageArgb, statusBackground)
+                    else assertNotEquals(pageArgb, statusBackground)
+                    // The page gutter stays clear of list cards and the glass title bar.
+                    listOf(.25f, .5f, .75f).map { fraction ->
+                        bitmap.getPixel(
+                            (page.left + 3).toInt(),
+                            (page.top + page.height * fraction).toInt(),
+                        )
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
         }
-        capture("085-settings")
-        ui.onNodeWithText("外观").performClick()
-        ui.onNodeWithText("触感反馈").performScrollTo().assertIsDisplayed()
-        capture("085-appearance")
-        ui.runOnIdle { AssistantState.petEnabled = petEnabled }
+        try {
+            val solid = backgroundSamples("纯色")
+            assertTrue(solid.all { it == DshaSurface.page.toArgb() })
+            val fluid = backgroundSamples("流体渐变")
+            assertTrue("流体背景应在页面内有可见渐变", fluid.distinct().size > 1 && fluid != solid)
+            capture("085-settings")
+            ui.onNodeWithText("卡片效果").performScrollTo().performClick()
+            ui.onAllNodesWithText("材质预览").onFirst().assertIsDisplayed()
+            capture("090-card-effects-software-layout")
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.onNodeWithText("触感反馈").performScrollTo().assertIsDisplayed()
+        } finally {
+            // Cleanup must also run after an idleness failure without replacing its cause.
+            ui.runOnUiThread {
+                SettingsPreferences.update("background", previousBackground)
+                AssistantState.petEnabled = petEnabled
+            }
+        }
     }
 
     @Test
@@ -156,14 +210,18 @@ class DshaStyleTest {
         AssistantState.sessions.add(Conversation("preview"))
         AssistantState.selectedId = "preview"
         screen { SettingsScreen(onCreatePlugin = {}) {} }
+        ui.onNodeWithTag("settings-mode-general").assertIsSelected()
+        ui.onNodeWithText("Clash").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("settings-mode-work").performScrollTo().performClick()
         ui.onNodeWithText("工具与环境").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("FlClash").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("Sandbox").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("扩展").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("沙箱").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Work 扩展").performScrollTo().assertIsDisplayed()
         capture("085-settings-tools")
-        ui.onNodeWithText("扩展").performClick()
+        ui.onNodeWithText("Work 扩展").performClick()
         ui.onNodeWithContentDescription("返回").performClick()
-        ui.onNodeWithText("FlClash").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("settings-mode-work").performScrollTo().assertIsSelected()
+        ui.onNodeWithTag("settings-mode-general").performClick()
+        ui.onNodeWithText("Clash").performScrollTo().assertIsDisplayed()
     }
 
     @Test

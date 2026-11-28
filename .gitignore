@@ -55,3 +55,4 @@ __pycache__/
 ._*
 .DS_Store
 Thumbs.db
+/.dsha-gradle/

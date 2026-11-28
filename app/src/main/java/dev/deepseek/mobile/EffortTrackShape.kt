@@ -7,11 +7,11 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
 import kotlin.math.*
 
-internal const val EffortCapBlendDegrees = 18f
+internal const val EffortCapBlendDegrees = 32f
 
 internal data class EffortCapBlend(val first: Offset, val second: Offset, val end: Offset)
 
-/** Only the first/last 18 degrees of each semicircle blend into the horizontal rail. */
+/** Only the first/last 32 degrees of each semicircle blend into the horizontal rail. */
 internal fun effortCapBlend(radius: Float): EffortCapBlend {
     val angle = Math.toRadians(EffortCapBlendDegrees.toDouble())
     val tangent = radius * tan(angle / 2)

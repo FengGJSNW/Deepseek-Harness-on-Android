@@ -48,19 +48,21 @@ internal data class DrawerSearchItem(
     val legacyImage: Boolean = false,
     val official: Boolean = false,
     val recognition: String = "",
+    val chatServiceId: String = "",
+    val chatRoomId: String = "",
+    val chatMessageId: String = "",
+    val snippet: String = "",
 ) {
     fun matches(query: String): Boolean =
-        query.isBlank() ||
-            title.contains(query, true) ||
-            recognition.contains(query, true) ||
-            detail.contains(query, true) ||
-            terms.any { it.contains(query, true) }
+        if (chatMessageId.isNotEmpty()) query.isNotBlank() && matchesTags(query, terms + snippet)
+        else matchesTags(query, terms + listOf(title, recognition, detail, kind.label))
 }
 
 internal data class DrawerSearchIndex(
     val items: List<DrawerSearchItem> = emptyList(),
     val loading: Boolean = false,
     val error: String = "",
+    val notice: String = "",
 )
 
 /** Snapshot Compose state on Main; metadata and disk access stay on IO and never upload files. */
@@ -212,5 +214,10 @@ internal fun searchDrawerItems(
     kind: DrawerSearchKind,
 ): List<DrawerSearchItem> {
     val term = query.trim()
-    return items.filter { (kind == DrawerSearchKind.ALL || it.kind == kind) && it.matches(term) }
+    return items
+        .filter { (kind == DrawerSearchKind.ALL || it.kind == kind) && it.matches(term) }
+        .map {
+            if (it.snippet.isNotEmpty()) it.copy(snippet = chatSearchSnippet(it.snippet, term))
+            else it
+        }
 }

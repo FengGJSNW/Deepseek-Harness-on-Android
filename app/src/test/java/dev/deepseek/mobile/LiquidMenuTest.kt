@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -44,6 +45,22 @@ import org.robolectric.annotation.LooperMode
 class LiquidMenuTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
+    @Before
+    fun useSoftwareWindow() {
+        // Robolectric has no render thread to finish GraphicsLayer image readback.
+        // Exercise the real software-window fallback here; device tests cover GPU handoff.
+        ui.activity.window.decorView.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+    }
+
+    private fun screen(content: @Composable () -> Unit) {
+        ui.setContent(content)
+        ui.runOnIdle {
+            WindowInspector.getGlobalWindowViews().forEach {
+                it.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+            }
+        }
+    }
+
     private fun popupBounds(tag: String = "toolbar-popover"): androidx.compose.ui.geometry.Rect {
         val bounds = ui.onNodeWithTag(tag).fetchSemanticsNode().boundsInWindow
         val location = IntArray(2)
@@ -58,7 +75,7 @@ class LiquidMenuTest {
     }
 
     private fun searchFixture(controller: DrawerSearchController) {
-        ui.setContent {
+        screen {
             MaterialTheme(typography = PrismTypography.material) {
                 val growth = rememberDrawerSearchProgress(controller)
                 Box(Modifier.width(380.dp).height(620.dp).background(DshaSurface.page)) {
@@ -152,10 +169,140 @@ class LiquidMenuTest {
     }
 
     @Test
+    fun disabledAnimationsHandBackTheLandedGlyphInsteadOfTheOpenCard() = runBlocking {
+        val clock = PrismPopupClock().apply { ready = true }
+        val disabled =
+            object : androidx.compose.ui.MotionDurationScale {
+                override val scaleFactor = 0f
+            }
+        kotlinx.coroutines.withContext(disabled) {
+            clock.move(true)
+            clock.move(false) {
+                assertTrue(clock.retained && clock.sourceAtRest)
+                assertEquals(PrismPopupMotion.RETURN_SECONDS, checkNotNull(clock.returning), .0001f)
+            }
+        }
+        assertFalse(clock.retained)
+    }
+
+    @Test
+    fun returnedMenuKeepsItsSnapshotUntilTheSourceHasPainted() = runBlocking {
+        val frames = BroadcastFrameClock()
+        val clock = PrismPopupClock().apply { ready = true }
+        val painted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var returning = false
+        val open = launch(frames, start = CoroutineStart.UNDISPATCHED) { clock.move(true) }
+        frames.sendFrame(0)
+        yield()
+        frames.sendFrame(600_000_000L)
+        yield()
+        open.join()
+        val close =
+            launch(frames, start = CoroutineStart.UNDISPATCHED) {
+                clock.move(false) {
+                    returning = true
+                    painted.await()
+                }
+            }
+        frames.sendFrame(600_000_000L)
+        yield()
+        frames.sendFrame(1_200_000_000L)
+        yield()
+        assertTrue(returning && clock.sourceAtRest)
+        assertTrue(clock.retained && clock.ready)
+        assertFalse(close.isCompleted)
+        painted.complete(Unit)
+        close.join()
+        assertFalse(clock.retained || clock.sourceAtRest)
+    }
+
+    @Test
+    fun retapBrakesTheClosingCardBeforeItOpensAgain() = runBlocking {
+        val frames = BroadcastFrameClock()
+        val clock = PrismPopupClock().apply { ready = true }
+        val anchor = androidx.compose.ui.geometry.Rect(20f, 380f, 66f, 426f)
+        val card = androidx.compose.ui.geometry.Rect(12f, 150f, 248f, 360f)
+        fun travel(open: Boolean) =
+            launch(frames, start = CoroutineStart.UNDISPATCHED) { clock.move(open) }
+        suspend fun pose(ms: Long): PrismPopupFrame {
+            frames.sendFrame(ms * 1_000_000)
+            yield()
+            return clock.buttonFrame(anchor, card, true)
+        }
+        val opening = travel(true)
+        pose(0)
+        pose(110)
+        opening.cancelAndJoin()
+        val closing = travel(false)
+        pose(110)
+        val before = pose(204)
+        val atTap = pose(205)
+        closing.cancelAndJoin()
+        val again = travel(true)
+        assertEquals(atTap, pose(205))
+        val after = pose(206)
+        val inward = atTap.platter.width - before.platter.width
+        assertTrue(inward < 0f)
+        assertEquals(inward, after.platter.width - atTap.platter.width, .05f)
+        val brake = pose(222)
+        val outward = pose(365)
+        assertTrue(outward.platter.width > brake.platter.width)
+        assertTrue(clock.ready && clock.retained)
+        // A further reversal must also start from the visible in-flight pose.
+        again.cancelAndJoin()
+        val third = travel(false)
+        assertEquals(outward, pose(365))
+        assertTrue(pose(366).platter.width > outward.platter.width)
+        pose(2365)
+        assertTrue(third.isCompleted && !clock.retained)
+    }
+
+    @Test
+    fun eachOfSixRapidReversalsStartsANewReturnFromTheVisibleShape() = runBlocking {
+        val frames = BroadcastFrameClock()
+        val clock = PrismPopupClock().apply { ready = true }
+        val anchor = androidx.compose.ui.geometry.Rect(30f, 390f, 74f, 434f)
+        val card = androidx.compose.ui.geometry.Rect(12f, 165f, 265f, 372f)
+        var now = 0L
+        suspend fun advance(ms: Long): PrismPopupFrame {
+            now += ms
+            frames.sendFrame(now * 1_000_000)
+            yield()
+            return clock.buttonFrame(anchor, card, false)
+        }
+        fun travel(open: Boolean) =
+            launch(frames, start = CoroutineStart.UNDISPATCHED) { clock.move(open) }
+        var opening = travel(true)
+        advance(0)
+        var visible = advance(162)
+        repeat(6) { turn ->
+            opening.cancelAndJoin()
+            val closing = travel(false)
+            assertEquals("jump on close $turn", visible, advance(0))
+            val oval = advance(165)
+            val reference = PrismPopupMotion.closing(.165f, anchor, visible, false)
+            assertEquals("platter $turn", reference.platter, oval.platter)
+            assertEquals("curvature $turn", reference.radius, oval.radius, .01f)
+            assertEquals("neck $turn", reference.droplet, oval.droplet)
+            assertTrue(
+                oval.radius / minOf(oval.platter.width, oval.platter.height) >
+                    visible.radius / minOf(visible.platter.width, visible.platter.height),
+            )
+            closing.cancelAndJoin()
+            opening = travel(true)
+            assertEquals("jump on reopen $turn", oval, advance(0))
+            visible = advance(if (turn % 2 == 0) 84 else 153)
+        }
+        advance(650)
+        assertEquals(card, clock.buttonFrame(anchor, card, false).platter)
+        opening.join()
+    }
+
+    @Test
     fun pressOpensOnceAndPageActionWaitsForItsButtonToLand() {
         var open by mutableStateOf(false)
         var visits = 0
-        ui.setContent {
+        screen {
             Box(Modifier.fillMaxSize().padding(start = 100.dp, top = 80.dp)) {
                 LiquidMenuAnchor(
                     open,
@@ -197,7 +344,7 @@ class LiquidMenuTest {
     fun openingFingerCanSlideIntoThePopupAndSelectOnce() {
         var expanded by mutableStateOf(false)
         var picks = 0
-        ui.setContent {
+        screen {
             Box(Modifier.fillMaxSize().padding(start = 152.dp, top = 88.dp)) {
                 LiquidMenuAnchor(
                     expanded,
@@ -244,7 +391,7 @@ class LiquidMenuTest {
         val raw = "<details>\n<summary>长折叠块</summary>\n\n$content\n\n</details>"
         val parsed = MarkdownDocument.parse(raw).single() as MarkdownBlock.Fold
         assertEquals(content, parsed.body)
-        ui.setContent {
+        screen {
             MaterialTheme(typography = PrismTypography.material) {
                 MarkdownText(raw)
             }
@@ -266,7 +413,7 @@ class LiquidMenuTest {
 
     @Test
     fun appearanceChoiceStaysBesideTheTappedRowEvenWithALongList() {
-        ui.setContent {
+        screen {
             MaterialTheme(typography = PrismTypography.material) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     Spacer(Modifier.height(380.dp))
@@ -281,17 +428,24 @@ class LiquidMenuTest {
             }
         }
         val row = ui.onNodeWithTag("choice-origin").fetchSemanticsNode().boundsInWindow
-        ui.onNodeWithText("思考链显示方式").performClick()
+        ui.onNodeWithTag("choice-思考链显示方式").performClick()
         val card = popupBounds()
-        assertTrue("row $row, card $card", card.left - row.left in 30f..40f)
-        assertTrue("row $row, card $card", card.top - row.top in -24f..-12f)
+        assertTrue(
+            "Value menu stays aligned with the row's trailing pill: $card",
+            card.right in (row.right - 24f)..row.right,
+        )
+        assertTrue(
+            "Value menu opens below its source: $row, $card",
+            card.top - row.bottom in -12f..8f,
+        )
+        assertTrue("Long value menus are bounded and scrollable: $card", card.height in 96f..360f)
         ui.onNodeWithText("选项 18").performScrollTo().assertIsDisplayed().performClick()
         ui.onNodeWithTag("toolbar-popover").assertDoesNotExist()
     }
 
     @Test
-    fun bottomRowKeepsActionsReachableWithoutRaisingTheWholeListAboveIt() {
-        ui.setContent {
+    fun bottomValuePillOpensAboveItsSourceWithAUsableScrollableList() {
+        screen {
             Box(Modifier.fillMaxSize().padding(8.dp)) {
                 Box(Modifier.align(Alignment.BottomEnd).width(180.dp).testTag("bottom-origin")) {
                     SettingsChoice(AppIcons.Check, "选择", "当前项") { close ->
@@ -301,10 +455,17 @@ class LiquidMenuTest {
             }
         }
         val row = ui.onNodeWithTag("bottom-origin").fetchSemanticsNode().boundsInWindow
-        ui.onNodeWithText("选择").performClick()
+        ui.onNodeWithTag("choice-选择").performClick()
         val card = popupBounds()
-        assertTrue("bottom row $row, card $card", card.top in (row.top - 120f)..row.top)
-        assertTrue(card.left >= row.left && card.right <= row.right)
+        assertTrue(
+            "Bottom value menu opens above its source: $row, $card",
+            card.bottom <= row.top + 8f,
+        )
+        assertTrue("Bottom value menu has room for real options: $card", card.height in 96f..360f)
+        assertTrue(
+            "Menu stays inside the safe window: $card",
+            card.top >= 16f && card.left >= 16f && card.right <= row.right,
+        )
         ui.onNodeWithText("操作 23").performScrollTo().assertIsDisplayed().performClick()
         ui.onNodeWithTag("toolbar-popover").assertDoesNotExist()
     }
@@ -313,7 +474,7 @@ class LiquidMenuTest {
     fun nestedDrawerChoiceUsesTheTappedOptionInTheParentWindow() {
         var open by mutableStateOf(false)
         var nested by mutableStateOf(false)
-        ui.setContent {
+        screen {
             Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 40.dp, top = 300.dp)) {
                 LiquidMenuAnchor(
                     open,
@@ -351,10 +512,10 @@ class LiquidMenuTest {
     }
 
     @Test
-    fun scrollingCustomSandboxOptionsRemovesVersionCardAndRestoresItsRow() {
+    fun touchingOutsideTheVersionMenuClosesItWithoutScrollingTheCoveredSheet() {
         val initial = SandboxPreset(profile = SandboxProfile.CUSTOM)
         var preset by mutableStateOf(initial)
-        ui.setContent {
+        screen {
             MaterialTheme(typography = PrismTypography.material) {
                 WhaleSheet("创建 Sandbox", close = {}) { Text("DSHA Linux Custom") }
                 WhaleSheet("自定义选项", close = {}) {
@@ -366,22 +527,19 @@ class LiquidMenuTest {
         val popup = ui.onNodeWithTag("toolbar-popover")
         for (title in listOf("Alpine Linux", "Python 版本", "Node.js 版本")) {
             ui.onNodeWithText("优先使用 DSHA Tool").performScrollTo()
-            ui.onNodeWithText(title).performScrollTo().performClick()
+            ui.onNodeWithTag("choice-" + title).performScrollTo().performClick()
             popup.assertIsDisplayed()
             val scroll = SemanticsProperties.VerticalScrollAxisRange
             val before = sheet.fetchSemanticsNode().config[scroll].value()
-            sheet.performTouchInput {
-                swipe(
-                    Offset(width - 2f, height * .8f),
-                    Offset(width - 2f, height * .3f),
-                )
+            ui.onAllNodesWithTag("menu-dismiss-layer").onLast().performTouchInput {
+                swipe(Offset(2f, height * .8f), Offset(2f, height * .3f))
             }
-            assertTrue(sheet.fetchSemanticsNode().config[scroll].value() > before)
+            assertEquals(before, sheet.fetchSemanticsNode().config[scroll].value(), .01f)
             popup.assertDoesNotExist()
             ui.onAllNodesWithText(title).assertCountEquals(1)
             assertEquals(initial, preset)
         }
-        ui.onNodeWithText("Python 版本").performScrollTo().performClick()
+        ui.onNodeWithTag("choice-Python 版本").performScrollTo().performClick()
         ui.onNodeWithText("Python 3.12").performClick()
         popup.assertDoesNotExist()
         assertEquals("3.12", preset.release.python)
@@ -390,7 +548,7 @@ class LiquidMenuTest {
     @Test
     fun scrollingInsideTheVersionMenuKeepsTheSheetAndMenuInPlace() {
         var chosen = -1
-        ui.setContent {
+        screen {
             WhaleSheet("自定义选项", close = {}) {
                 SettingsChoice(AppIcons.Code, "工具版本", "") { close ->
                     repeat(30) { index ->
@@ -403,21 +561,62 @@ class LiquidMenuTest {
                 Spacer(Modifier.height(1000.dp))
             }
         }
-        ui.onNodeWithText("工具版本").performClick()
+        ui.onNodeWithTag("choice-工具版本").performClick()
         val before = popupBounds()
         ui.onNodeWithText("版本 29").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("toolbar-popover").assertExists()
         ui.onNodeWithText("版本 29").performClick()
         ui.onNodeWithTag("toolbar-popover").assertDoesNotExist()
-        ui.onNodeWithText("工具版本").assertIsDisplayed().performClick()
+        ui.onNodeWithTag("choice-工具版本").assertIsDisplayed().performClick()
         assertEquals(before, popupBounds())
         ui.runOnIdle { assertEquals(29, chosen) }
     }
 
     @Test
+    fun changingSettingLengthKeepsTheCapturedLabelAndWidthUntilReturnLands() {
+        var chosen by mutableStateOf("流体渐变")
+        screen {
+            MaterialTheme(typography = PrismTypography.material) {
+                Box(Modifier.width(380.dp).padding(top = 60.dp)) {
+                    SettingsChoice(AppIcons.Image, "设置页背景", chosen) { close ->
+                        listOf("流体渐变", "纯色").forEach { value ->
+                            GlassMenuRow(AppIcons.Image, value) {
+                                chosen = value
+                                close()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val anchor = ui.onNodeWithTag("choice-设置页背景")
+        repeat(4) { index ->
+            val before = chosen
+            val next = if (index % 2 == 0) "纯色" else "流体渐变"
+            val bounds = anchor.fetchSemanticsNode().boundsInRoot
+            anchor.performClick()
+            ui.waitForIdle()
+            ui.mainClock.autoAdvance = false
+            ui.onNode(hasText(next) and hasAnyAncestor(hasTestTag("toolbar-popover")))
+                .performClick()
+            ui.mainClock.advanceTimeByFrame()
+            ui.runOnIdle { assertEquals(next, chosen) }
+            anchor.assertContentDescriptionEquals("设置页背景：" + before)
+            assertEquals(bounds, anchor.fetchSemanticsNode().boundsInRoot)
+            ui.mainClock.advanceTimeBy(240)
+            anchor.assertContentDescriptionEquals("设置页背景：" + before)
+            assertEquals(bounds, anchor.fetchSemanticsNode().boundsInRoot)
+            ui.mainClock.autoAdvance = true
+            ui.waitForIdle()
+            anchor.assertContentDescriptionEquals("设置页背景：" + next)
+            ui.onNodeWithTag("toolbar-popover").assertDoesNotExist()
+        }
+    }
+
+    @Test
     fun nestedSettingChoosesRowOnceAndReopensOnlyOnNewPress() {
         var chosen = ""
-        ui.setContent {
+        screen {
             MaterialTheme(typography = PrismTypography.material) {
                 WhaleSheet("自定义选项", close = {}) {
                     SettingsChoice(AppIcons.Code, "工具版本", chosen) { close ->
@@ -429,11 +628,11 @@ class LiquidMenuTest {
                 }
             }
         }
-        ui.onNodeWithText("工具版本").performClick()
+        ui.onNodeWithTag("choice-工具版本").performClick()
         ui.onNodeWithText("新版").performClick()
         ui.runOnIdle { assertEquals("新版", chosen) }
         ui.onNodeWithTag("toolbar-popover").assertDoesNotExist()
-        ui.onNodeWithText("工具版本").performClick()
+        ui.onNodeWithTag("choice-工具版本").performClick()
         ui.onNodeWithTag("toolbar-popover").assertIsDisplayed()
     }
 
@@ -441,7 +640,7 @@ class LiquidMenuTest {
     fun tappingTheFirstModeAtItsLabelSelectsChatOnce() {
         var expanded by mutableStateOf(false)
         var choices = 0
-        ui.setContent {
+        screen {
             Box(Modifier.fillMaxSize().padding(12.dp)) {
                 DrawerSearchHeader(
                     work = true,
@@ -460,9 +659,9 @@ class LiquidMenuTest {
             }
         }
         val trigger = ui.onNodeWithTag("drawer-mode")
-        ui.mainClock.autoAdvance = false
+        // Await the actual source snapshot/window layout before selecting a menu row.
         trigger.performTouchInput { click() }
-        ui.mainClock.advanceTimeBy(220)
+        ui.waitForIdle()
         ui.onNodeWithText("DeepSeek 官方聊天").performTouchInput {
             click(Offset(12f, 16f))
         }
@@ -470,14 +669,16 @@ class LiquidMenuTest {
         ui.mainClock.autoAdvance = true
         ui.onNodeWithTag("drawer-mode-menu").assertDoesNotExist()
         trigger.performTouchInput { click() }
-        trigger.performTouchInput { click() }
+        // The menu covers its source; do not hit the visible first row as an anchor retap.
+        ui.waitForIdle()
+        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithTag("drawer-mode-menu").assertDoesNotExist()
         ui.runOnIdle { assertEquals(1, choices) }
     }
 
     @Test
     fun dashboardCanCloseAndReopenOnTheSameAnchor() {
-        ui.setContent {
+        screen {
             MaterialTheme(typography = PrismTypography.material) {
                 Box(Modifier.fillMaxSize().padding(top = 60.dp)) { ContextUsageButton(null) }
             }
@@ -491,14 +692,14 @@ class LiquidMenuTest {
     }
 
     @Test
-    fun markdownMenuKeepsTheSameFocusedEditorAndText() {
+    fun markdownToggleKeepsTheSameFocusedEditorAndText() {
         var text by mutableStateOf("## Title\n\n**editable**")
         var preview by mutableStateOf(false)
-        ui.setContent {
+        screen {
             MaterialTheme(typography = PrismTypography.material) {
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
                     ComposerDraft(text, { text = it }, "Write", "editor", preview = preview)
-                    MarkdownPreviewToggle(preview, true) { preview = it }
+                    MarkdownPreviewToggle(preview) { preview = it }
                 }
             }
         }
@@ -506,13 +707,12 @@ class LiquidMenuTest {
         val editor = ui.onNodeWithTag("editor").fetchSemanticsNode().id
         ui.onNodeWithTag("composer-preview-toggle").performClick()
         ui.onNodeWithTag("editor").assertIsFocused()
-        ui.onNodeWithText("Markdown 预览").performClick()
         assertTrue(preview)
         assertEquals(editor, ui.onNodeWithTag("editor").fetchSemanticsNode().id)
         ui.onNodeWithTag("editor").assertIsFocused().performTextInput(" more")
         assertTrue(text.contains("more"))
+        ui.onNodeWithText("纯文本").assertDoesNotExist()
         ui.onNodeWithTag("composer-preview-toggle").performClick()
-        ui.onNodeWithText("纯文本").performClick()
         assertFalse(preview)
         ui.onNodeWithTag("editor").assertIsFocused()
     }
@@ -521,7 +721,7 @@ class LiquidMenuTest {
     fun contextualMenuUnfoldsFromItsRowAndClosesWithoutActing() {
         var open by mutableStateOf(false)
         var edits = 0
-        ui.setContent {
+        screen {
             MaterialTheme(typography = PrismTypography.material) {
                 Column(Modifier.width(340.dp).padding(top = 90.dp)) {
                     LiquidMenuAnchor(
@@ -585,7 +785,7 @@ class LiquidMenuTest {
     fun menuSamplesTheOwningPageAcrossPopupWindowsAndRendersTheRealControls() {
         var open by mutableStateOf(false)
         var stripe by mutableStateOf(Color(0xFF2A58C2))
-        ui.setContent {
+        screen {
             val host = LocalView.current
             val layer = rememberGraphicsLayer()
             val source = remember { ChatBackdrop(layer, host) }

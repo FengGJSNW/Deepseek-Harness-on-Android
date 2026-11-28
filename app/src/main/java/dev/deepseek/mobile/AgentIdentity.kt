@@ -9,10 +9,8 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
-import android.provider.MediaStore
 import android.util.AtomicFile
 import android.widget.ImageView
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
@@ -37,6 +35,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -157,13 +158,33 @@ internal object AgentIdentity {
 
 @Composable
 internal fun AgentAvatar(size: Dp, phase: AvatarPhase = AvatarPhase.IDLE) {
+    val mode = AgentIdentity.mode
+    val ambient = LocalAmbientMotionAllowed.current
     val animated =
-        phase != AvatarPhase.IDLE &&
-            phase != AvatarPhase.WAITING &&
-            ValueAnimator.areAnimatorsEnabled()
+        if (
+            ambient &&
+                (mode == AvatarMode.WHALE || mode == AvatarMode.DOTS) &&
+                phase != AvatarPhase.IDLE &&
+                phase != AvatarPhase.WAITING &&
+                ValueAnimator.areAnimatorsEnabled()
+        ) {
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            var resumed by
+                remember(lifecycle) {
+                    mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                }
+            DisposableEffect(lifecycle) {
+                val observer = LifecycleEventObserver { _, _ ->
+                    resumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
+            }
+            resumed
+        } else false
     val name = AgentIdentity.name
     val label = if (phase == AvatarPhase.IDLE) "${name}头像" else "${name} · ${phase.label}"
-    when (AgentIdentity.mode) {
+    when (mode) {
         AvatarMode.DEFAULT -> JingAvatar(size, label)
         AvatarMode.UPLOAD -> {
             val bitmap = AgentIdentity.image
@@ -212,7 +233,7 @@ internal fun AgentAvatar(size: Dp, phase: AvatarPhase = AvatarPhase.IDLE) {
 @Composable
 private fun AvatarSlot(size: Dp, label: String, content: @Composable () -> Unit) {
     Box(
-        Modifier.size(size).semantics {
+        Modifier.size(size).clip(CircleShape).semantics {
             contentDescription = label
         },
         contentAlignment = Alignment.Center,
@@ -300,19 +321,13 @@ private fun ThinkingDots(phase: AvatarPhase, animated: Boolean) {
     }
 }
 
-private object AvatarPhotoPicker : ActivityResultContracts.PickVisualMedia() {
+internal object AvatarPhotoPicker : ActivityResultContracts.PickVisualMedia() {
     override fun createIntent(context: Context, input: PickVisualMediaRequest): Intent {
-        val intent = super.createIntent(context, input)
-        return if (intent.action == Intent.ACTION_OPEN_DOCUMENT) {
-            Intent(Intent.ACTION_PICK)
-                .setDataAndType(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    "image/*",
-                )
-        } else intent
+        return galleryPickerFallback(context, super.createIntent(context, input), multiple = false)
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun AgentIdentitySettings() {
     val context = LocalContext.current
@@ -322,102 +337,104 @@ internal fun AgentIdentitySettings() {
     var busy by remember { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf("") }
     var phase by remember { mutableStateOf(AvatarPhase.THINKING) }
-    val picker =
-        rememberLauncherForActivityResult(AvatarPhotoPicker) { uri ->
-            if (uri != null)
-                jobs.launch {
-                    busy = true
-                    error = ""
-                    try {
-                        AgentIdentity.import(context, uri)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = e.message?.takeIf { it == "头像最大支持 8 MB" } ?: "无法读取这张图片，请选择其他图片。"
-                    } finally {
-                        busy = false
-                    }
+    val picker = rememberAvatarPicker { uri ->
+        if (uri != null)
+            jobs.launch {
+                busy = true
+                error = ""
+                try {
+                    AgentIdentity.import(context, uri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = e.message?.takeIf { it == "头像最大支持 8 MB" } ?: "无法读取这张图片，请选择其他图片。"
+                } finally {
+                    busy = false
                 }
-        }
+            }
+    }
     fun pickAvatar() {
         error = ""
         try {
-            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            picker()
         } catch (_: ActivityNotFoundException) {
             error = "当前设备的相册不可用。"
         }
     }
-    Row(
-        Modifier.fillMaxWidth().background(WhaleMist, ContinuousShape(16.dp)).padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AgentAvatar(
-            48.dp,
-            if (AgentIdentity.mode in setOf(AvatarMode.WHALE, AvatarMode.DOTS)) phase
-            else AvatarPhase.IDLE,
-        )
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(AgentIdentity.name, fontSize = 16.sp)
-            Text(AgentIdentity.mode.title, fontSize = 12.sp, color = WhaleMuted)
+    DshaCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AgentAvatar(
+                52.dp,
+                if (AgentIdentity.mode in setOf(AvatarMode.WHALE, AvatarMode.DOTS)) phase
+                else AvatarPhase.IDLE,
+            )
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text(AgentIdentity.name, style = PrismTypography.headline)
+                Text(AgentIdentity.mode.title, style = PrismTypography.footnote, color = WhaleMuted)
+            }
+            if (AgentIdentity.mode == AvatarMode.DOTS)
+                DshaTonalButton(
+                    onClick = {
+                        val stages = AvatarPhase.entries.drop(1)
+                        phase = stages[(stages.indexOf(phase) + 1) % stages.size]
+                    },
+                ) {
+                    DshaButtonLabel(phase.label)
+                }
         }
-        if (AgentIdentity.mode == AvatarMode.DOTS)
-            DshaTextButton(
+        DshaInputField(
+            "Agent 显示名称",
+            draft,
+            { if (it.codePointCount(0, it.length) <= 32) draft = it },
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DshaButton(
                 onClick = {
-                    val stages = AvatarPhase.entries.drop(1)
-                    phase = stages[(stages.indexOf(phase) + 1) % stages.size]
+                    AgentIdentity.rename(context, draft)
+                    focus.clearFocus()
+                },
+                enabled = draft.isNotBlank() && draft.trim() != AgentIdentity.name,
+            ) {
+                DshaButtonLabel("保存名称")
+            }
+            DshaTonalButton(
+                onClick = {
+                    AgentIdentity.rename(context, AgentIdentity.DEFAULT_NAME)
+                    draft = AgentIdentity.DEFAULT_NAME
+                    focus.clearFocus()
                 },
             ) {
-                Text(phase.label)
+                DshaButtonLabel("恢复默认名称")
             }
-    }
-    OutlinedTextField(
-        draft,
-        { if (it.codePointCount(0, it.length) <= 32) draft = it },
-        Modifier.fillMaxWidth(),
-        singleLine = true,
-        label = { Text("Agent 显示名称") },
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        DshaButton(
-            onClick = {
-                AgentIdentity.rename(context, draft)
-                focus.clearFocus()
-            },
-            enabled = draft.isNotBlank() && draft.trim() != AgentIdentity.name,
-        ) {
-            Text("保存名称")
-        }
-        DshaTextButton(
-            onClick = {
-                AgentIdentity.rename(context, AgentIdentity.DEFAULT_NAME)
-                draft = AgentIdentity.DEFAULT_NAME
-            },
-        ) {
-            Text("恢复默认名称")
         }
     }
-    Text("头像", Modifier.padding(top = 10.dp), fontSize = 13.sp, color = WhaleMuted)
-    AvatarMode.entries.forEach { mode ->
-        OptionRow(
-            when (mode) {
-                AvatarMode.DEFAULT -> AppIcons.Agents
-                AvatarMode.UPLOAD -> AppIcons.Image
-                AvatarMode.WHALE -> AppIcons.Spark
-                AvatarMode.DOTS -> AppIcons.MoreHoriz
-            },
-            mode.title,
-            mode.detail,
-            AgentIdentity.mode == mode,
-        ) {
-            if (!busy) {
-                if (mode == AvatarMode.UPLOAD && AgentIdentity.image == null) pickAvatar()
-                else AgentIdentity.select(context, mode)
+    SettingsSection("头像")
+    SettingsGroup {
+        AvatarMode.entries.forEach { mode ->
+            OptionRow(
+                when (mode) {
+                    AvatarMode.DEFAULT -> AppIcons.Agents
+                    AvatarMode.UPLOAD -> AppIcons.Image
+                    AvatarMode.WHALE -> AppIcons.Spark
+                    AvatarMode.DOTS -> AppIcons.MoreHoriz
+                },
+                mode.title,
+                mode.detail,
+                AgentIdentity.mode == mode,
+            ) {
+                if (!busy) {
+                    if (mode == AvatarMode.UPLOAD && AgentIdentity.image == null) pickAvatar()
+                    else AgentIdentity.select(context, mode)
+                }
             }
         }
     }
     if (AgentIdentity.image != null)
-        DshaTextButton(onClick = { pickAvatar() }, enabled = !busy) {
-            Text("更换自定义图片")
+        DshaTonalButton(onClick = { pickAvatar() }, enabled = !busy) {
+            DshaButtonLabel("更换自定义图片")
         }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)

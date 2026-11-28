@@ -46,7 +46,13 @@ class ConversationTitlesTest {
 
     @Test
     fun titleRequestContainsNoExecutableToolsOrInventedImagePrompt() {
-        val request = ConversationTitles.request("", 3, 0)
+        val request =
+            ConversationTitles.request("", 3, 0, "仅生成标题").also {
+                assertEquals(
+                    "仅生成标题",
+                    it.getJSONArray("messages").getJSONObject(0).getString("content"),
+                )
+            }
         assertFalse(request.has("tools"))
         assertFalse(request.getBoolean("stream"))
         val input =

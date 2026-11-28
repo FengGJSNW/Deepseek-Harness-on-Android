@@ -5,11 +5,18 @@ import android.content.Context
 import android.util.AtomicFile
 import android.util.Base64
 import android.webkit.*
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import dev.deepseek.mobile.harness.boundedBytes
+import dev.deepseek.mobile.terminal.MAX_TERMINAL_COMMAND_LENGTH
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -26,6 +33,7 @@ internal class LinuxVm(
     private val sharedBase: File? = null,
     publicNetworkOnly: Boolean = false,
     private val release: AlpineRelease = AlpineRelease.V324,
+    private val publicDnsFallback: () -> Boolean = { false },
     private val networkAllowed: () -> Boolean = { true },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -36,12 +44,27 @@ internal class LinuxVm(
     private val outputCallbacks = ConcurrentHashMap<String, (String, String) -> Unit>()
     private val ptyExits = ConcurrentHashMap<String, CompletableDeferred<Int>>()
     private val commandLock = Mutex()
+    private val stateWriteLock = Mutex()
     private var view: WebView? = null
+    private var snapshotListenerRegistered = false
+    @Volatile private var binaryFileReadsAvailable = false
+    private val snapshotListenerName = "DshaSnapshot"
+    private val fileListenerName = "DshaFile"
+    private val fileSequence = AtomicInteger()
+
+    private data class FileFrame(
+        val offset: Int,
+        val limit: Int,
+        val result: CompletableDeferred<Pair<Long, ByteArray>>,
+    )
+
+    private val fileFrames = ConcurrentHashMap<Int, FileFrame>()
     private var stateStream: FileOutputStream? = null
     private var stateOffset = 0L
+    private var stateSize = 0L
     private val state = AtomicFile(File(directory, "machine.state"))
     private val network =
-        RuntimeNetwork(scope, networkAllowed, ::send, publicNetworkOnly) {
+        RuntimeNetwork(scope, networkAllowed, ::send, publicNetworkOnly, publicDnsFallback) {
             dev.deepseek.mobile.proxy.FlClashRuntime.get(context).terminalPort()
         }
     var onPty: (String, ByteArray) -> Unit = { _, _ -> }
@@ -73,15 +96,41 @@ internal class LinuxVm(
             // NIC state is restored, but the JS network backend is fresh. Reacquire the virtual
             // lease/ARP state instead of trusting a saved DHCP lease from another backend.
             // This only configures the emulated machine; it never changes Android networking.
-            val refresh =
-                execute(
-                    "set -e; ifconfig eth0 down; ifconfig eth0 up; udhcpc -i eth0 -q -n",
-                    timeout = 30,
-                )
-            check(refresh.optInt("exitCode", -1) == 0) { "恢复虚拟网络失败：${refresh.optString("stderr")}" }
+            configureGuestNetwork(restored = true)
+            prepareAlpineTemp()
             result.put("virtualNetworkReinitialized", true)
         }
         return result
+    }
+
+    suspend fun configureGuestNetwork(restored: Boolean = false) {
+        // Loopback is local to the guest and works even when external networking is disabled.
+        val resetEthernet = if (restored) "ifconfig eth0 down; ifconfig eth0 up;" else ""
+        val result =
+            execute(
+                "set -e; ifconfig lo 127.0.0.1 netmask 255.0.0.0 up; $resetEthernet TMPDIR=/tmp udhcpc -i eth0 -q -n",
+                timeout = 30,
+            )
+        check(result.optInt("exitCode", -1) == 0) { "配置虚拟网络失败：${result.optString("stderr")}" }
+    }
+
+    suspend fun prepareAlpineTemp() {
+        // The Alpine root is 9P. Python's default HTTP cache needs mmap on temporary files.
+        val setup =
+            execute(
+                """
+                set -eu
+                test ! -L /dev/shm
+                mkdir -p /dev/shm
+                if ! grep -q ' /dev/shm ' /proc/self/mounts; then
+                    mount -t tmpfs -o nodev,nosuid,mode=1777 tmpfs /dev/shm
+                fi
+                """
+                    .trimIndent(),
+                cwd = "/",
+                root = "/mnt/alpine",
+            )
+        check(setup.optInt("exitCode", -1) == 0) { "无法准备 Alpine 临时目录：${setup.optString("stderr")}" }
     }
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
@@ -99,6 +148,82 @@ internal class LinuxVm(
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 isSaveEnabled = false
                 addJavascriptInterface(Events(), "AndroidVM")
+                if (
+                    WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+                        WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
+                ) {
+                    WebViewCompat.addWebMessageListener(
+                        this,
+                        snapshotListenerName,
+                        setOf("https://sandbox.dsha.invalid"),
+                    ) { _, message, sourceOrigin, isMainFrame, _ ->
+                        if (
+                            !isMainFrame ||
+                                sourceOrigin.scheme != "https" ||
+                                sourceOrigin.host != "sandbox.dsha.invalid" ||
+                                (sourceOrigin.port != -1 && sourceOrigin.port != 443)
+                        )
+                            return@addWebMessageListener
+                        if (message.type != WebMessageCompat.TYPE_ARRAY_BUFFER)
+                            return@addWebMessageListener
+                        val frame = message.arrayBuffer
+                        if (frame.size < 8) return@addWebMessageListener
+                        val id = uint32LE(frame, 0)
+                        val offset = uint32LE(frame, 4)
+                        val count = frame.size - 8
+                        scope.launch {
+                            val result =
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        stateWriteLock.withLock {
+                                            writeState(offset, frame, 8, count)
+                                        }
+                                    }
+                                    JSONObject()
+                                } catch (error: Exception) {
+                                    JSONObject()
+                                        .put("error", error.message ?: error.javaClass.simpleName)
+                                }
+                            send(result.put("type", "rpc").put("id", id))
+                        }
+                    }
+                    WebViewCompat.addWebMessageListener(
+                        this,
+                        fileListenerName,
+                        setOf("https://sandbox.dsha.invalid"),
+                    ) { _, message, origin, main, _ ->
+                        if (
+                            !main ||
+                                origin.scheme != "https" ||
+                                origin.host != "sandbox.dsha.invalid" ||
+                                (origin.port != -1 && origin.port != 443) ||
+                                message.type != WebMessageCompat.TYPE_ARRAY_BUFFER
+                        )
+                            return@addWebMessageListener
+                        val frame = message.arrayBuffer
+                        if (frame.size < 12) return@addWebMessageListener
+                        val token = uint32LE(frame, 0).toInt()
+                        val pendingFrame = fileFrames.remove(token) ?: return@addWebMessageListener
+                        try {
+                            val offset = uint32LE(frame, 4)
+                            val size = uint32LE(frame, 8)
+                            val count = frame.size - 12
+                            require(
+                                offset == pendingFrame.offset.toLong() &&
+                                    count <= pendingFrame.limit &&
+                                    offset <= size &&
+                                    count.toLong() <= size - offset,
+                            ) {
+                                "Invalid guest file frame"
+                            }
+                            pendingFrame.result.complete(size to frame.copyOfRange(12, frame.size))
+                        } catch (error: Exception) {
+                            pendingFrame.result.completeExceptionally(error)
+                        }
+                    }
+                    snapshotListenerRegistered = true
+                    binaryFileReadsAvailable = true
+                }
                 webViewClient =
                     object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
@@ -183,11 +308,19 @@ internal class LinuxVm(
                                     else null,
                                     200,
                                     "OK",
-                                    mapOf(
-                                        "Content-Security-Policy" to
+                                    buildMap {
+                                        put(
+                                            "Content-Security-Policy",
                                             "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
-                                        "X-Content-Type-Options" to "nosniff",
-                                    ),
+                                        )
+                                        put("X-Content-Type-Options", "nosniff")
+                                        if (
+                                            path == "/runtime/state.bin" &&
+                                                input is java.io.FileInputStream
+                                        ) {
+                                            put("Content-Length", input.channel.size().toString())
+                                        }
+                                    },
                                     input,
                                 )
                             } catch (_: Exception) {
@@ -230,8 +363,14 @@ internal class LinuxVm(
                         "result" -> pending.remove(message.optString("id"))?.complete(message)
                         "fault" -> {
                             val error = IllegalStateException(message.optString("error"))
-                            pending.remove(message.optString("id"))?.completeExceptionally(error)
-                                ?: fail(error.message.orEmpty())
+                            val id = message.optString("id")
+                            if (id.startsWith("file:")) {
+                                id.removePrefix("file:").toIntOrNull()?.let {
+                                    fileFrames.remove(it)?.result?.completeExceptionally(error)
+                                }
+                            } else
+                                pending.remove(id)?.completeExceptionally(error)
+                                    ?: fail(error.message.orEmpty())
                         }
                         "networkOpen" -> network.open()
                         "network" -> network.receive(message.getString("data"))
@@ -239,29 +378,56 @@ internal class LinuxVm(
                             reply(message) {
                                 JSONObject().put("data", network.dns(message.getString("data")))
                             }
-                        "pty" ->
-                            onPty(
-                                message.getString("id"),
-                                Base64.decode(message.getString("data"), Base64.DEFAULT),
-                            )
+                        "pty" -> {
+                            val id = message.getString("id")
+                            if (id in ptyExits.keys)
+                                onPty(id, Base64.decode(message.getString("data"), Base64.DEFAULT))
+                        }
                         "ptyExit" -> {
                             val id = message.getString("id")
                             val code = message.getInt("exitCode")
-                            ptyExits.remove(id)?.complete(code)
-                            onPtyExit(id, code)
+                            ptyExits.remove(id)?.let {
+                                it.complete(code)
+                                onPtyExit(id, code)
+                            }
                         }
+                        "stateBegin" ->
+                            reply(message) {
+                                withContext(Dispatchers.IO) {
+                                    stateWriteLock.withLock { beginState(message.getLong("size")) }
+                                }
+                                JSONObject()
+                            }
+                        "stateAbort" ->
+                            reply(message) {
+                                withContext(Dispatchers.IO) {
+                                    stateWriteLock.withLock { abortState() }
+                                }
+                                JSONObject()
+                            }
                         "stateChunk" ->
                             reply(message) {
-                                withContext(Dispatchers.IO) { appendState(message) }
+                                withContext(Dispatchers.IO) {
+                                    stateWriteLock.withLock { appendState(message) }
+                                }
                                 JSONObject()
                             }
                         "stateCommit" ->
                             reply(message) {
                                 withContext(Dispatchers.IO) {
-                                    check(stateOffset == message.getLong("size") && stateOffset > 0)
-                                    state.finishWrite(checkNotNull(stateStream))
-                                    stateStream = null
-                                    stateOffset = 0
+                                    stateWriteLock.withLock {
+                                        check(
+                                            stateOffset == stateSize &&
+                                                stateSize == message.getLong("size") &&
+                                                stateSize > 0,
+                                        ) {
+                                            "Runtime state size mismatch; previous snapshot retained"
+                                        }
+                                        state.finishWrite(checkNotNull(stateStream))
+                                        stateStream = null
+                                        stateOffset = 0
+                                        stateSize = 0
+                                    }
                                 }
                                 JSONObject()
                             }
@@ -283,19 +449,59 @@ internal class LinuxVm(
         send(result.put("type", "rpc").put("id", request.getInt("id")))
     }
 
+    private fun abortState() {
+        stateStream?.let { state.failWrite(it) }
+        stateStream = null
+        stateOffset = 0L
+        stateSize = 0L
+    }
+
+    private fun beginState(size: Long) {
+        abortState()
+        validateSnapshotCapacity(size, directory.usableSpace)
+        stateStream = state.startWrite()
+        stateSize = size
+        stateOffset = 0L
+    }
+
     private fun appendState(message: JSONObject) {
         val offset = message.getLong("offset")
-        val bytes = Base64.decode(message.getString("data"), Base64.DEFAULT)
-        require(bytes.size <= 196608 && offset >= 0 && offset + bytes.size <= 512L * 1024 * 1024)
-        if (offset == 0L) {
-            stateStream?.let { state.failWrite(it) }
-            stateStream = state.startWrite()
-            stateOffset = 0
-        }
-        require(offset == stateOffset) { "Runtime state chunk order mismatch" }
-        checkNotNull(stateStream).write(bytes)
-        stateOffset += bytes.size
+        val payload = Base64.decode(message.getString("data"), Base64.DEFAULT)
+        val rawSize = message.optInt("rawSize", payload.size)
+        require(rawSize in 1..768 * 1024 && offset in 0..(MAX_STATE_BYTES - rawSize))
+        val bytes =
+            if (message.has("rawSize")) {
+                require(payload.size <= 512 * 1024)
+                GZIPInputStream(payload.inputStream())
+                    .use { it.boundedBytes(rawSize) }
+                    .also {
+                        check(it.size == rawSize) { "Runtime state block length mismatch" }
+                    }
+            } else {
+                require(payload.size <= 192 * 1024)
+                payload
+            }
+        writeState(offset, bytes, 0, bytes.size)
     }
+
+    private fun writeState(offset: Long, bytes: ByteArray, start: Int, count: Int) {
+        require(start >= 0 && count in 1..768 * 1024 && start <= bytes.size - count)
+        require(offset in 0..(MAX_STATE_BYTES - count))
+        check(stateSize > 0 && offset + count <= stateSize) {
+            "Runtime state exceeds declared size; previous snapshot retained"
+        }
+        require(offset == stateOffset) {
+            "Runtime state chunk order mismatch; previous snapshot retained"
+        }
+        checkNotNull(stateStream).write(bytes, start, count)
+        stateOffset += count
+    }
+
+    private fun uint32LE(bytes: ByteArray, offset: Int): Long =
+        (bytes[offset].toLong() and 0xff) or
+            ((bytes[offset + 1].toLong() and 0xff) shl 8) or
+            ((bytes[offset + 2].toLong() and 0xff) shl 16) or
+            ((bytes[offset + 3].toLong() and 0xff) shl 24)
 
     private suspend fun request(
         message: JSONObject,
@@ -325,7 +531,9 @@ internal class LinuxVm(
         useMihomo: Boolean = false,
         preparingBase: Boolean = false,
     ): JSONObject = commandLock.withLock {
-        require(command.isNotBlank() && command.length <= 16384)
+        require(command.isNotBlank() && command.length <= MAX_TERMINAL_COMMAND_LENGTH) {
+            "Sandbox 命令须为 1–$MAX_TERMINAL_COMMAND_LENGTH 个字符"
+        }
         val budget = timeout.coerceIn(1, if (preparingBase) 900 else 300)
         val proxy = if (useMihomo) dev.deepseek.mobile.proxy.FlClashRuntime.get(context) else null
         val shell =
@@ -342,7 +550,11 @@ internal class LinuxVm(
                 request(
                     JSONObject()
                         .put("type", "exec")
-                        .put("command", shell)
+                        .put(
+                            "command",
+                            if (root == "/mnt/alpine") "export TMPDIR=\${TMPDIR:-/dev/shm}\n$shell"
+                            else shell,
+                        )
                         .put("cwd", cwd)
                         .put("root", root)
                         .put("tree", tree)
@@ -386,7 +598,7 @@ internal class LinuxVm(
     suspend fun diagnostics() = request(JSONObject().put("type", "diagnostics"))
 
     suspend fun snapshot(): JSONObject = commandLock.withLock {
-        request(JSONObject().put("type", "snapshot"), 120000)
+        request(JSONObject().put("type", "snapshot"), 600000)
     }
 
     /** These paths belong only to the guest's in-memory 9P filesystem, never Android paths. */
@@ -398,26 +610,83 @@ internal class LinuxVm(
             .getJSONArray("entries")
 
     suspend fun guestRead(path: String, maximum: Int = 256 * 1024 * 1024): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        var offset = 0
+        val chunks = GuestReadBuffer(maximum)
         do {
-            val result =
-                request(
-                    JSONObject()
-                        .put("type", "fs")
-                        .put("action", "read")
-                        .put("path", path)
-                        .put("offset", offset),
+            if (binaryFileReadsAvailable) {
+                check(failed.isEmpty()) { failed }
+                val limit = if (chunks.offset == 0) 192 * 1024 else 768 * 1024
+                val token = fileSequence.updateAndGet { if (it == Int.MAX_VALUE) 1 else it + 1 }
+                val frame = FileFrame(chunks.offset, limit, CompletableDeferred())
+                check(fileFrames.putIfAbsent(token, frame) == null)
+                try {
+                    send(
+                        JSONObject()
+                            .put("type", "fs")
+                            .put("action", "read")
+                            .put("path", path)
+                            .put("offset", chunks.offset)
+                            .put("length", limit)
+                            .put("binary", true)
+                            .put("token", token)
+                            .put("id", "file:$token"),
+                    )
+                    val (size, bytes) = withTimeout(60000) { frame.result.await() }
+                    chunks.append(size, bytes)
+                } catch (error: IllegalStateException) {
+                    // Fall back only when the JS bridge cannot post an ArrayBuffer. Guest file,
+                    // quota and cancellation failures must retain their original result.
+                    if (
+                        error is CancellationException ||
+                            error.message?.startsWith("BINARY_BRIDGE_UNAVAILABLE: ") != true
+                    )
+                        throw error
+                    binaryFileReadsAvailable = false
+                } finally {
+                    fileFrames.remove(token, frame)
+                }
+            } else {
+                val result =
+                    request(
+                        JSONObject()
+                            .put("type", "fs")
+                            .put("action", "read")
+                            .put("path", path)
+                            .put("offset", chunks.offset)
+                            .put("length", chunks.nextChunkSize),
+                    )
+                chunks.append(
+                    result.getLong("size"),
+                    Base64.decode(result.getString("data"), Base64.DEFAULT),
                 )
-            require(result.getLong("size") <= maximum) { "Guest file exceeds workspace quota" }
-            val data = Base64.decode(result.getString("data"), Base64.DEFAULT)
-            out.write(data)
-            offset += data.size
-            check(data.isNotEmpty() || offset == result.getInt("size")) {
-                "Guest export stopped before EOF"
             }
-        } while (offset < result.getInt("size"))
-        return out.toByteArray()
+        } while (!chunks.complete)
+        if (dev.deepseek.mobile.BuildConfig.DEBUG && chunks.offset >= 16 * 1024 * 1024)
+            android.util.Log.d(
+                "DSHA-GuestRead",
+                "bytes=${chunks.offset} arrayBuffer=$binaryFileReadsAvailable",
+            )
+        return chunks.bytes()
+    }
+
+    suspend fun guestPreview(path: String, lines: Int, limit: Int): JSONObject {
+        val result =
+            request(
+                JSONObject()
+                    .put("type", "fs")
+                    .put("action", "preview")
+                    .put("path", path)
+                    .put("lines", lines)
+                    .put("limit", limit),
+            )
+        return JSONObject()
+            .put(
+                "stdout",
+                String(Base64.decode(result.getString("data"), Base64.DEFAULT), Charsets.UTF_8),
+            )
+            .put("stderr", "")
+            .put("exitCode", 0)
+            .put("truncated", result.optBoolean("truncated"))
+            .put("timedOut", false)
     }
 
     suspend fun guestWrite(path: String, bytes: ByteArray, executable: Boolean = false) {
@@ -474,6 +743,8 @@ internal class LinuxVm(
             )
         } catch (error: Throwable) {
             ptyExits.remove(id)
+            // An open frame can reach the guest even if its acknowledgement times out.
+            send(JSONObject().put("type", "ptyClose").put("id", id))
             throw error
         }
         return id
@@ -511,6 +782,8 @@ internal class LinuxVm(
         bootReady.completeExceptionally(error)
         pending.values.forEach { it.completeExceptionally(error) }
         pending.clear()
+        fileFrames.values.forEach { it.result.completeExceptionally(error) }
+        fileFrames.clear()
         ptyExits.keys.toList().forEach { id ->
             ptyExits.remove(id)?.completeExceptionally(error)
             onPtyExit(id, 137)
@@ -524,13 +797,40 @@ internal class LinuxVm(
             pending.clear()
             ptyExits.values.forEach { it.cancel() }
             ptyExits.clear()
+            if (snapshotListenerRegistered) {
+                view?.let {
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                        runCatching {
+                            WebViewCompat.removeWebMessageListener(it, snapshotListenerName)
+                        }
+                        runCatching { WebViewCompat.removeWebMessageListener(it, fileListenerName) }
+                    }
+                }
+                fileFrames.values.forEach { it.result.cancel() }
+                fileFrames.clear()
+                snapshotListenerRegistered = false
+                binaryFileReadsAvailable = false
+            }
             view?.removeJavascriptInterface("AndroidVM")
             view?.destroy()
             view = null
-            withContext(Dispatchers.IO) {
-                stateStream?.let { state.failWrite(it) }
-                stateStream = null
-            }
             scope.cancel()
+            withContext(NonCancellable + Dispatchers.IO) {
+                stateWriteLock.withLock {
+                    abortState()
+                }
+            }
         }
+}
+
+private const val MAX_STATE_BYTES = 1024L * 1024 * 1024
+private const val STATE_DISK_RESERVE = 16L * 1024 * 1024
+
+internal fun validateSnapshotCapacity(size: Long, usable: Long) {
+    require(size in 1..MAX_STATE_BYTES) {
+        "Snapshot exceeds 1 GiB limit; previous snapshot retained"
+    }
+    check(usable >= size + STATE_DISK_RESERVE) {
+        "Insufficient storage for snapshot; previous snapshot retained"
+    }
 }

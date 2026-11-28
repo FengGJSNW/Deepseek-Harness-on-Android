@@ -12,8 +12,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -51,6 +53,10 @@ internal fun DrawerSearchResults(
             if (query.isNotBlank()) delay(100)
             value = withContext(Dispatchers.Default) { searchDrawerItems(index.items, query, kind) }
         }
+    val colors = androidx.compose.material3.MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < .5f
+    val ink = if (dark) colors.onSurface else WhaleInk
+    val muted = if (dark) colors.onSurfaceVariant else WhaleMuted
     val matches = results
     val loading = index.loading || matches == null
     LazyColumn(
@@ -72,22 +78,36 @@ internal fun DrawerSearchResults(
                 },
                 Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
                 style = PrismTypography.footnote,
-                color = WhaleMuted,
+                color = muted,
             )
+            if (!loading && index.notice.isNotBlank())
+                Text(
+                    index.notice,
+                    Modifier.padding(horizontal = 8.dp).padding(bottom = 8.dp),
+                    style = PrismTypography.caption,
+                    color = muted,
+                )
         }
         if (!loading)
             items(matches.orEmpty(), key = { it.id }) { item ->
-                DrawerSearchResultRow(item, query) { onOpen(item) }
+                DrawerSearchResultRow(item, query, ink, muted) { onOpen(item) }
             }
     }
 }
 
 @Composable
-private fun DrawerSearchResultRow(item: DrawerSearchItem, query: String, onClick: () -> Unit) {
+private fun DrawerSearchResultRow(
+    item: DrawerSearchItem,
+    query: String,
+    ink: Color,
+    muted: Color,
+    onClick: () -> Unit,
+) {
     val term = query.trim()
     val hit = if (term.isNotEmpty()) item.recognition.indexOf(term, ignoreCase = true) else -1
     val detail =
-        if (hit >= 0) {
+        if (item.snippet.isNotBlank()) item.snippet
+        else if (hit >= 0) {
             val start = (hit - 12).coerceAtLeast(0)
             "识别：" +
                 item.recognition
@@ -112,21 +132,21 @@ private fun DrawerSearchResultRow(item: DrawerSearchItem, query: String, onClick
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-            Icon(item.kind.icon, item.kind.label, Modifier.size(22.dp), tint = WhaleMuted)
+            Icon(item.kind.icon, item.kind.label, Modifier.size(22.dp), tint = muted)
         }
         Column(Modifier.weight(1f).padding(start = 10.dp)) {
             Text(
                 item.title,
                 style = PrismTypography.callout,
-                color = WhaleInk,
+                color = ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 detail,
                 style = PrismTypography.caption,
-                color = WhaleMuted,
-                maxLines = 1,
+                color = muted,
+                maxLines = if (item.chatMessageId.isNotEmpty()) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }

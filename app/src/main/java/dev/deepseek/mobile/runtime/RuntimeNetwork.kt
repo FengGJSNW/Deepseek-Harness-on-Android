@@ -16,11 +16,68 @@ internal class RuntimeNetwork(
     private val allowed: () -> Boolean,
     private val send: (JSONObject) -> Unit,
     private val publicOnly: Boolean = false,
+    private val publicDnsFallback: () -> Boolean = { false },
     private val proxyPort: () -> Int?,
 ) {
     private data class Stream(val socket: Socket, val queue: Channel<ByteArray>, val job: Job)
 
     private val streams = ConcurrentHashMap<Int, Stream>()
+    private val dnsCache = LinkedHashMap<String, Pair<Long, List<ByteArray>>>()
+
+    private fun externalDns(host: String): List<ByteArray> {
+        check(allowed() && publicDnsFallback())
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(dnsCache) {
+            dnsCache[host]?.let { if (it.first > now) return it.second }
+            dnsCache.remove(host)
+        }
+        val encoded = java.net.URLEncoder.encode(host, "UTF-8")
+        val connection = java.net.URL("https://dns.google/resolve?name=$encoded&type=A")
+            .openConnection() as javax.net.ssl.HttpsURLConnection
+        try {
+            connection.connectTimeout = 5000
+            connection.readTimeout = 5000
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Accept", "application/json")
+            if (connection.responseCode != 200) throw java.io.IOException("Public DNS request failed")
+            val bytes = connection.inputStream.use { it.readNBytesLimited(32768) }
+            val json = JSONObject(String(bytes, Charsets.UTF_8))
+            when (json.optInt("Status", -1)) {
+                0 -> Unit
+                3 -> throw java.net.UnknownHostException(host)
+                else -> throw java.io.IOException("Public DNS returned an error")
+            }
+            val answers = json.optJSONArray("Answer") ?: org.json.JSONArray()
+            val accepted = mutableListOf<ByteArray>()
+            var ttl = 60L
+            for (i in 0 until minOf(answers.length(), 64)) {
+                val row = answers.optJSONObject(i) ?: continue
+                if (row.optInt("type") != 1) continue
+                val address = parseIpv4Literal(row.optString("data")) ?: continue
+                if (!publicIpv4(address) || java.net.NetworkInterface.getByInetAddress(java.net.InetAddress.getByAddress(address)) != null) continue
+                accepted.add(address)
+                ttl = minOf(ttl, row.optLong("TTL", 0).coerceIn(0, 60))
+            }
+            check(allowed() && publicDnsFallback())
+            if (accepted.isNotEmpty() && ttl > 0) synchronized(dnsCache) {
+                if (dnsCache.size >= 64) dnsCache.remove(dnsCache.keys.first())
+                dnsCache[host] = (now + ttl * 1000) to accepted
+            }
+            return accepted.take(16)
+        } finally { connection.disconnect() }
+    }
+
+    private fun java.io.InputStream.readNBytesLimited(max: Int): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(4096)
+        while (true) {
+            val n = read(buffer)
+            if (n < 0) break
+            check(output.size() + n <= max) { "Public DNS response too large" }
+            output.write(buffer, 0, n)
+        }
+        return output.toByteArray()
+    }
 
     private fun frame(type: Int, id: Int, body: ByteArray) =
         ByteBuffer.allocate(5 + body.size)
@@ -127,8 +184,11 @@ internal class RuntimeNetwork(
                                     socket.close()
                                 }
                             }
-                        } catch (_: Exception) {
-                            /* CLOSE below is the protocol-visible error. */
+                        } catch (error: Exception) {
+                            if (dev.deepseek.mobile.BuildConfig.DEBUG && error !is CancellationException) {
+                                val reason = if (error is IllegalStateException) error.message else error.javaClass.simpleName
+                                android.util.Log.d("DSHA-Network", "Guest TCP connection closed: $reason")
+                            }
                         } finally {
                             close(id, 3)
                         }
@@ -177,13 +237,24 @@ internal class RuntimeNetwork(
             var code = 0
             val addresses =
                 try {
-                    java.net.InetAddress.getAllByName(host)
-                        .map { it.address }
-                        .filter { !publicOnly || publicIpv4(it) }
+                    val system = java.net.InetAddress.getAllByName(host).map { it.address }
+                    val fallback = publicOnly && type == 1 && publicDnsFallback() &&
+                        publicDnsFallbackEligible(host, system)
+                    val selected = if (fallback) {
+                        externalDns(host)
+                    } else system
+                    check(allowed()) { "Sandbox network is disabled" }
+                    (if (fallback && !publicDnsFallback()) emptyList() else selected).filter { !publicOnly || publicIpv4(it) }
                         .filter { (type == 1 && it.size == 4) || (type == 28 && it.size == 16) }
                         .take(16)
                 } catch (_: java.net.UnknownHostException) {
                     code = 3
+                    emptyList()
+                } catch (_: java.io.IOException) {
+                    code = 2
+                    emptyList()
+                } catch (_: org.json.JSONException) {
+                    code = 2
                     emptyList()
                 }
             val bytes = java.io.ByteArrayOutputStream()
@@ -234,4 +305,23 @@ internal class RuntimeNetwork(
             !(a == 198 && (b in 18..19 || b == 51 && c == 100)) &&
             !(a == 203 && b == 0 && c == 113)
     }
+}
+
+/** The fallback is deliberately limited to proxy synthetic IPv4-only answers. */
+internal fun publicDnsFallbackEligible(host: String, addresses: List<ByteArray>): Boolean {
+    val name = host.lowercase(java.util.Locale.ROOT).trimEnd('.')
+    val labels = name.split('.')
+    if (labels.size < 2 || labels.any { it.isEmpty() || it in setOf("local", "internal", "localhost", "localdomain", "lan", "home", "arpa", "corp", "intranet", "private", "test", "invalid", "example", "onion") }) return false
+    if (labels.all { it.all(Char::isDigit) }) return false
+    return addresses.isNotEmpty() && addresses.all {
+        it.size == 4 && (it[0].toInt() and 255) == 198 && (it[1].toInt() and 255) in 18..19
+    }
+}
+
+internal fun parseIpv4Literal(value: String): ByteArray? {
+    val parts = value.split('.')
+    if (parts.size != 4) return null
+    val nums = parts.map { if (it.isEmpty() || it.length > 3 || it.any { c -> c !in '0'..'9' } || it.length > 1 && it[0] == '0') return null else it.toIntOrNull() ?: return null }
+    if (nums.any { it !in 0..255 }) return null
+    return ByteArray(4) { nums[it].toByte() }
 }

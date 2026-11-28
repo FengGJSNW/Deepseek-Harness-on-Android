@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.AtomicFile
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import dev.deepseek.mobile.terminal.MAX_TERMINAL_COMMAND_LENGTH
 import java.io.File
 import java.util.UUID
 import org.json.JSONArray
@@ -224,7 +225,14 @@ internal class PermissionManager(context: Context) {
         capability: Capability,
         resource: String = "*",
     ): PermissionResult {
-        require(resource.length <= 4096 && !resource.contains('\u0000'))
+        val limit = when (capability) {
+            Capability.SANDBOX_EXEC, Capability.APP_EXEC, Capability.SHELL_EXEC, Capability.ROOT_EXEC ->
+                MAX_TERMINAL_COMMAND_LENGTH
+            else -> 4096
+        }
+        require(resource.length <= limit && !resource.contains('\u0000')) {
+            "权限检查的资源不能包含空字符，且长度最多为 $limit 个字符"
+        }
         if (loadFailure.isNotBlank()) return PermissionResult(PermissionEffect.DENY, loadFailure)
         if (context.declaredCapabilities != null && capability !in context.declaredCapabilities)
             return PermissionResult(PermissionEffect.DENY, "扩展未声明 $capability 能力")
@@ -306,7 +314,7 @@ internal class PermissionManager(context: Context) {
     companion object {
         private fun glob(pattern: String, value: String): Boolean {
             val expression = pattern.split('*').joinToString(".*") { Regex.escape(it) }
-            return Regex("^$expression$").matches(value)
+            return Regex("^$expression$", RegexOption.DOT_MATCHES_ALL).matches(value)
         }
     }
 }

@@ -6,6 +6,13 @@ import org.json.JSONObject
 
 /** Shared, deterministic text operations. No shell, filesystem or model permissions here. */
 internal object WorkspaceText {
+    fun requireSafWorkspaceUri(value: String): String {
+        require(value.isNotBlank()) {
+            "未选择手机工作区。请在会话工作区设置中选择并授权一个文件夹；也可使用本任务已启用的手机终端工具处理其授权目录。"
+        }
+        return value
+    }
+
     fun hash(text: String): String =
         MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString(
             "",

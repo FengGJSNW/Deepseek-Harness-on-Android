@@ -26,6 +26,57 @@ data class MemorySnapshot(
             else if (scope == "persona") "/dev.deepseek.mobile/persona_memory.md"
             else "/dev.deepseek.mobile/projects/$projectId/workplace_memory.md"
 
+    /** Full-file SHA is retained even when text is only a bounded page. */
+    fun readRange(
+        startLine: Int = 1,
+        endLine: Int? = null,
+        maxChars: Int = 4000,
+        offset: Int? = null,
+        full: Boolean = false,
+    ): JSONObject {
+        require(startLine >= 1 && (endLine == null || endLine >= startLine)) {
+            "记忆行范围无效"
+        }
+        require(maxChars > 0 && (offset == null || offset >= 0)) { "记忆读取上限或偏移无效" }
+        val starts = memoryLineStarts(text)
+        var begin =
+            if (full) 0
+            else offset?.coerceAtMost(text.length) ?: starts.getOrNull(startLine - 1) ?: text.length
+        if (
+            begin > 0 &&
+                begin < text.length &&
+                text[begin].isLowSurrogate() &&
+                text[begin - 1].isHighSurrogate()
+        )
+            begin--
+        val firstLine = starts.indexOfLast { it <= begin } + 1
+        require(full || endLine == null || endLine >= firstLine) { "结束行早于读取偏移" }
+        val lastLine =
+            endLine ?: (firstLine.toLong() + 39).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val lineEnd = starts.getOrNull(lastLine) ?: text.length
+        var end = if (full) text.length else minOf(lineEnd, begin + maxChars.coerceAtMost(8000))
+        if (
+            end > begin &&
+                end < text.length &&
+                text[end - 1].isHighSurrogate() &&
+                text[end].isLowSurrogate()
+        )
+            end--
+        // Reject a budget too small for one complete character instead of returning a stuck page.
+        require(end > begin || begin == text.length) { "读取上限不足以容纳一个完整字符" }
+        return json()
+            .put("text", text.substring(begin, end))
+            .put("startLine", firstLine)
+            .put("endLine", starts.indexOfLast { it <= (end - 1).coerceAtLeast(begin) } + 1)
+            .put("offset", begin)
+            .put("nextOffset", if (end < text.length) end else JSONObject.NULL)
+            .put("totalChars", text.length)
+            .put("totalLines", starts.size)
+            .put("totalBytes", text.toByteArray(Charsets.UTF_8).size)
+            .put("truncated", begin > 0 || end < text.length)
+            .put("fullRead", full)
+    }
+
     fun json() =
         JSONObject()
             .put("scope", scope)
@@ -33,6 +84,21 @@ data class MemorySnapshot(
             .put("text", text)
             .put("sha256", sha256)
             .put("path", logicalPath)
+}
+
+internal fun memoryLineStarts(text: String): List<Int> =
+    listOf(0) + Regex("\\r\\n|\\n|\\r").findAll(text).map { it.range.last + 1 }.toList()
+
+internal fun memoryTextPrefix(text: String, limit: Int): String {
+    var end = limit.coerceIn(0, text.length)
+    if (
+        end > 0 &&
+            end < text.length &&
+            text[end - 1].isHighSurrogate() &&
+            text[end].isLowSurrogate()
+    )
+        end--
+    return text.substring(0, end)
 }
 
 /**

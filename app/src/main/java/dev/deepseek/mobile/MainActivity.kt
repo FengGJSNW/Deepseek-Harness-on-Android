@@ -14,6 +14,23 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.*
 
 class MainActivity : ComponentActivity() {
+    override fun attachBaseContext(base: android.content.Context) {
+        val language = base.getSharedPreferences("settings-profile", 0).getString("language", null)
+        super.attachBaseContext(
+            if (Build.VERSION.SDK_INT < 33 && language != null) {
+                val config = android.content.res.Configuration(base.resources.configuration)
+                config.setLocale(java.util.Locale.forLanguageTag(language))
+                base.createConfigurationContext(config)
+            } else base,
+        )
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        // Locale changes update Compose resources in place; keep its window and page state alive.
+        super.onConfigurationChanged(newConfig)
+        SettingsPreferences.syncApplicationLanguage(this)
+    }
+
     override fun onUserInteraction() {
         super.onUserInteraction()
         WhaleActivity.ambientInteraction()
@@ -60,6 +77,32 @@ class MainActivity : ComponentActivity() {
                 }
         // A cancelled Agent must not start the VPN after the user later accepts this prompt.
         return pending.await()
+    }
+
+    private val backupPicker =
+        registerForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri != null)
+                lifecycleScope.launch {
+                    BackupStartup.awaitReady()
+                    if (!isFinishing && !isDestroyed)
+                        BackupRestoreController.inspect(this@MainActivity, uri)
+                }
+        }
+
+    internal fun pickBackupForRestore() {
+        BackupStartup.requireReady()
+        runCatching {
+            backupPicker.launch(
+                arrayOf(
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "application/octet-stream",
+                ),
+            )
+        }
+            .onFailure { AgentService.current?.toast("无法打开文件选择器：${it.message}") }
     }
 
     private var pickerSession = ""
@@ -302,41 +345,101 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    internal var flClashHost: FlClashViewHost? = null
+
+    @Deprecated("Platform activity results are forwarded to the embedded Flutter plugins")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        flClashHost?.engine?.activityControlSurface?.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        flClashHost?.engine?.activityControlSurface?.onUserLeaveHint()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.getStringExtra("sessionId")?.let { AssistantState.select(it) }
+        if (!backupStartupFinished) {
+            setIntent(intent)
+            return
+        }
+        routeChat(intent)
+        flClashHost?.engine?.activityControlSurface?.onNewIntent(intent)
+        if (intent.action == OPEN_DRAWER) drawerRequested.value = true
+        intent.getStringExtra("sessionId")?.let { workRequested.value = it }
+    }
+
+    private fun routeChat(intent: Intent) {
+        if (intent.action == OPEN_CHAT) {
+            val service = intent.getStringExtra("chatService") ?: return
+            val room = intent.getStringExtra("chatRoom") ?: return
+            chatRequested.value = service to room
+        }
     }
 
     companion object {
+        internal const val OPEN_CHAT = "dev.deepseek.mobile.OPEN_ROLE_CHAT"
+        internal val chatRequested =
+            androidx.compose.runtime.mutableStateOf<Pair<String, String>?>(null)
+        internal const val OPEN_DRAWER = "dev.deepseek.mobile.OPEN_DRAWER"
+        internal val workRequested = androidx.compose.runtime.mutableStateOf<String?>(null)
+        internal val drawerRequested = androidx.compose.runtime.mutableStateOf(false)
         var current: MainActivity? = null
         internal var inForeground = false
             private set
     }
 
+    private var backupStartupFinished = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!BackupStartup.ready) {
+            setContent { BackupStartupScreen() }
+            lifecycleScope.launch {
+                try {
+                    BackupStartup.awaitReady()
+                    if (!isFinishing && !isDestroyed) finishBackupStartup(savedInstanceState)
+                } catch (_: Exception) {
+                    // The startup screen retains the failure; no business service has opened data.
+                }
+            }
+        } else finishBackupStartup(savedInstanceState)
+    }
+
+    private fun finishBackupStartup(savedInstanceState: Bundle?) {
+        BackupStartup.requireReady()
+        if (backupStartupFinished) return
+        backupStartupFinished = true
+        inForeground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        if (savedInstanceState == null) routeChat(intent)
+        if (savedInstanceState == null && intent.action == OPEN_DRAWER) drawerRequested.value = true
         current = this
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge(
-            SystemBarStyle.light(
+            SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
                 android.graphics.Color.TRANSPARENT,
             ),
-            SystemBarStyle.light(
+            SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
                 android.graphics.Color.TRANSPARENT,
             ),
         )
+        window.isNavigationBarContrastEnforced = false
         startForegroundService(
             Intent(this, AgentService::class.java)
                 .putExtra("sessionId", intent.getStringExtra("sessionId")),
         )
-        intent.getStringExtra("sessionId")?.let { AssistantState.selectedId = it }
-        setContent { FishApp() }
+        if (savedInstanceState == null)
+            intent.getStringExtra("sessionId")?.let { workRequested.value = it }
+        setContent { MenuOverlayHost { FishApp() } }
+        preloadFlClashAfterFirstFrame()
     }
 
     override fun onResume() {
         super.onResume()
+        if (!backupStartupFinished) return
         inForeground = true
         current = this
         AgentService.current?.terminal?.connections?.refresh()
@@ -345,6 +448,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        if (!backupStartupFinished) {
+            super.onPause()
+            return
+        }
         inForeground = false
         AgentService.current?.refreshFloating()
         WhaleActivity.touching = false
@@ -365,6 +472,10 @@ class MainActivity : ComponentActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        flClashHost
+            ?.engine
+            ?.activityControlSurface
+            ?.onRequestPermissionsResult(requestCode, permissions, grantResults)
         AgentService.current?.perform("status")
     }
 

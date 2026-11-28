@@ -105,6 +105,31 @@ internal object PrismPopupMotion {
             center.y + height / 2f,
         )
 
+    // The secondary lobe initially inherits the travelling oval's velocity. Its
+    // relative velocity turns back toward the source as the platter takes shape.
+    fun homeLobe(frame: PrismPopupFrame, anchor: Rect): Pair<Rect, Float> {
+        val t = ((frame.shadow - .12f) / .78f).coerceIn(0f, 1f)
+        val ease = t * t * (3f - 2f * t)
+        val drop = frame.droplet ?: anchor
+        return androidx.compose.ui.geometry.lerp(drop, anchor, ease) to ease
+    }
+
+    // Match the rising part of the opening spring to the width visible at the tap.
+    // .2 s is before its first crest and already spans the full destination width.
+    fun openingTimeForWidth(width: Float, anchor: Rect, card: Rect): Float {
+        val extra = max(0f, anchor.width - anchor.height)
+        val start = .41f * min(anchor.width, anchor.height) + extra
+        val fraction =
+            ((width - start) / (card.width - start).coerceAtLeast(.001f)).coerceIn(0f, 1f)
+        var low = 0f
+        var high = .2f
+        repeat(10) {
+            val middle = (low + high) * .5f
+            if (open.value(middle) < fraction) low = middle else high = middle
+        }
+        return (low + high) * .5f
+    }
+
     fun opening(time: Float, anchor: Rect, card: Rect, bare: Boolean): PrismPopupFrame {
         if (time >= OPEN_SECONDS)
             return PrismPopupFrame(card, 24f, null, 0f, 1f, 0f, 0f, 0f, 1f, 1f)
@@ -187,6 +212,35 @@ internal object PrismPopupMotion {
             0f,
             (t / .35f).coerceAtMost(1f),
             t,
+        )
+    }
+
+    fun blendFrames(
+        from: PrismPopupFrame,
+        to: PrismPopupFrame,
+        anchor: Rect,
+        fraction: Float,
+    ): PrismPopupFrame {
+        val t = fraction.coerceIn(0f, 1f)
+        if (t == 0f) return from
+        if (t == 1f) return to
+        val plate = androidx.compose.ui.geometry.lerp(from.platter, to.platter, t)
+        fun half(rect: Rect) = (min(rect.width, rect.height) / 2f).coerceAtLeast(.001f)
+        fun roundness(frame: PrismPopupFrame) =
+            (frame.radius / half(frame.platter)).coerceIn(0f, 1f)
+        fun drop(frame: PrismPopupFrame) =
+            frame.droplet ?: rect(frame.platter.center, anchor.width * .25f, anchor.height * .25f)
+        return PrismPopupFrame(
+            plate,
+            half(plate) * mix(roundness(from), roundness(to), t),
+            androidx.compose.ui.geometry.lerp(drop(from), drop(to), t),
+            mix(from.blend, to.blend, t),
+            mix(from.content, to.content, t),
+            mix(from.contentBlur, to.contentBlur, t),
+            mix(from.glyph, to.glyph, t),
+            mix(from.glyphBlur, to.glyphBlur, t),
+            mix(from.glass, to.glass, t),
+            mix(from.shadow, to.shadow, t),
         )
     }
 

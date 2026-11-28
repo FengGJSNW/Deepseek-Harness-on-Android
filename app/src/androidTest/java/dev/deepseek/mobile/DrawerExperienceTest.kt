@@ -31,6 +31,203 @@ class DrawerExperienceTest {
     }
 
     @Test
+    fun embeddedDashboardOpensTheHostDrawerFromItsTitle() {
+        ready()
+        ui.waitUntil(30_000) { ui.runOnUiThread { com.follow.clash.EmbeddedEngine.isPrepared } }
+        assertNull(ui.activity.flClashHost)
+        ui.onNodeWithContentDescription("会话列表").performClick()
+        ui.onNodeWithText("Clash").performClick()
+        ui.onNodeWithTag("flclash-pane").assertIsDisplayed()
+        assertTrue(MainActivity.inForeground)
+        val pane = ui.onNodeWithTag("conversation-card")
+        val startingLeft = pane.fetchSemanticsNode().boundsInRoot.left
+        ui.waitUntil(30_000) { ui.activity.flClashHost != null }
+        val engine = ui.activity.flClashHost!!.engine
+        val automation =
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+        val info = automation.serviceInfo
+        val previous = info.flags
+        try {
+            info.flags =
+                info.flags or
+                    android.accessibilityservice.AccessibilityServiceInfo
+                        .FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+            var button: android.view.accessibility.AccessibilityNodeInfo? = null
+            val observed = mutableSetOf<String>()
+            try {
+                ui.waitUntil(30_000) {
+                    val nodes = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
+                    automation.windows.mapNotNullTo(nodes) { it.root }
+                    while (nodes.isNotEmpty() && button == null) {
+                        val node = nodes.removeFirst()
+                        listOfNotNull(node.text, node.contentDescription).forEach {
+                            observed.add(it.toString().take(90))
+                        }
+                        if (node.isClickable && node.contentDescription?.contains("会话列表") == true)
+                            button = node
+                        else
+                            for (index in 0 until node.childCount) node
+                                .getChild(index)
+                                ?.let(nodes::addLast)
+                    }
+                    button != null
+                }
+            } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+                TestSnapshots.capture(ui, "flclash-header-missing")
+                throw AssertionError("Missing FlClash drawer button: $observed", failure)
+            }
+            val hitBounds = android.graphics.Rect().also { button!!.getBoundsInScreen(it) }
+            ui.runOnUiThread {
+                val view = ui.activity.flClashHost!!.view
+                val origin = IntArray(2)
+                view.getLocationInWindow(origin)
+                val top =
+                    view.rootWindowInsets
+                        .getInsets(
+                            android.view.WindowInsets.Type.statusBars() or
+                                android.view.WindowInsets.Type.displayCutout(),
+                        )
+                        .top
+                assertEquals("The Flutter surface must extend behind the status bar", 0, origin[1])
+                assertTrue(
+                    "The drawer button must stay below the safe inset ($hitBounds, $top)",
+                    hitBounds.top >= top - 1,
+                )
+            }
+            fun dashboardIsPainted(): Boolean {
+                val frame = TestSnapshots.copy(ui, ui.activity.window)
+                try {
+                    var dark = 0
+                    var light = 0
+                    for (y in frame.height / 8 until frame.height * 7 / 8 step 5) {
+                        for (x in 0 until frame.width step 5) {
+                            val red = android.graphics.Color.red(frame.getPixel(x, y))
+                            if (red < 120) dark++
+                            if (red > 190) light++
+                        }
+                    }
+                    return dark > 120 && light > 120
+                } finally {
+                    frame.recycle()
+                }
+            }
+            ui.waitUntil(15_000) { dashboardIsPainted() }
+            fun findLabel(names: Set<String>, bottom: Boolean): android.graphics.Rect? {
+                val queue = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
+                automation.windows.mapNotNullTo(queue) { it.root }
+                while (queue.isNotEmpty()) {
+                    val node = queue.removeFirst()
+                    val values =
+                        listOfNotNull(node.text, node.contentDescription).flatMap {
+                            it.toString().lines().map(String::trim)
+                        }
+                    if (values.any { it in names }) {
+                        val rect = android.graphics.Rect().also(node::getBoundsInScreen)
+                        if (
+                            !rect.isEmpty &&
+                                (rect.centerY() >
+                                    ui.activity.resources.displayMetrics.heightPixels / 2) == bottom
+                        )
+                            return rect
+                    }
+                    for (i in 0 until node.childCount) node.getChild(i)?.let(queue::addLast)
+                }
+                return null
+            }
+            fun tapScreen(x: Int, y: Int) {
+                val now = android.os.SystemClock.uptimeMillis()
+                for (action in
+                    listOf(
+                        android.view.MotionEvent.ACTION_DOWN,
+                        android.view.MotionEvent.ACTION_UP,
+                    )) {
+                    val event =
+                        android.view.MotionEvent.obtain(
+                            now,
+                            now + action * 30L,
+                            action,
+                            x.toFloat(),
+                            y.toFloat(),
+                            0,
+                        )
+                    event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    automation.injectInputEvent(event, true)
+                    event.recycle()
+                }
+            }
+            for (labels in
+                listOf(
+                    setOf("代理", "Proxies"),
+                    setOf("配置", "配置文件", "Profiles"),
+                    setOf("工具", "Tools"),
+                    setOf("仪表盘", "Dashboard"),
+                )) {
+                ui.waitUntil(10000) { findLabel(labels, true) != null }
+                val tab = findLabel(labels, true)!!
+                tapScreen(tab.centerX(), tab.centerY())
+                ui.waitUntil(10000) {
+                    val title = findLabel(labels, false)
+                    val drawer = findLabel(setOf("会话列表"), false)
+                    title != null &&
+                        drawer != null &&
+                        title.left > drawer.right &&
+                        kotlin.math.abs(drawer.centerY() - hitBounds.centerY()) <= 2
+                }
+            }
+            TestSnapshots.capture(ui, "flclash-host-pane")
+            tapScreen(hitBounds.centerX(), hitBounds.centerY())
+            ui.waitUntil(15_000) {
+                ui.onAllNodesWithTag("session-drawer").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(MainActivity.inForeground)
+            ui.onNodeWithText("用量信息").assertIsDisplayed()
+            ui.waitUntil(5_000) {
+                pane.fetchSemanticsNode().boundsInRoot.left > startingLeft + 100f
+            }
+            TestSnapshots.capture(ui, "flclash-host-drawer")
+            closeDrawer()
+            ui.waitUntil(5_000) {
+                kotlin.math.abs(pane.fetchSemanticsNode().boundsInRoot.left - startingLeft) < 2f
+            }
+            ui.waitUntil(15_000) { dashboardIsPainted() }
+            assertSame(engine, ui.activity.flClashHost!!.engine)
+        } finally {
+            info.flags = previous
+            automation.serviceInfo = info
+        }
+    }
+
+    @Test
+    fun personalDataAndDashboardUseTheConversationDrawer() {
+        ready()
+        ui.onNodeWithTag("context-usage-toggle").performClick()
+        ui.onNodeWithText("项目请求次数").assertExists()
+        ui.onNodeWithContentDescription("展开仪表盘").assertDoesNotExist()
+        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithContentDescription("会话列表").performClick()
+        ui.onNodeWithText("内置浏览器").assertDoesNotExist()
+        ui.onNodeWithText("用量信息").performClick()
+        ui.onNodeWithText("累计 Token 数").assertIsDisplayed()
+        ui.onNodeWithText("30 天").performScrollTo().performClick()
+        ui.onNodeWithText("按模型").performClick()
+        ui.onNodeWithContentDescription("会话列表").performClick()
+        ui.onNodeWithTag("session-drawer").assertIsDisplayed()
+        closeDrawer()
+        ui.onNodeWithText("用量历史记录").assertExists()
+        ui.onNodeWithContentDescription("会话列表").performClick()
+        ui.onNodeWithContentDescription("设置").performClick()
+        ui.onNodeWithText("模型与连接").performScrollTo().performClick()
+        ui.onNodeWithText("添加连接").performClick()
+        ui.onNodeWithText("模型供应商").performClick()
+        ui.onNodeWithText("ChatGPT · OpenAI").performClick()
+        ui.onNodeWithContentDescription("连接名称").performTextInput("QA")
+        ui.onNodeWithContentDescription("API Key").performTextInput("sample")
+        ui.onNodeWithText("接口地址").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("保存").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
     fun searchSurvivesReopenAndHiddenDrawerHasNoActions() {
         ready()
         ui.onNodeWithContentDescription("会话列表").performClick()

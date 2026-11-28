@@ -26,6 +26,7 @@ import kotlin.math.ceil
 
 /** One GPU display list of the messages, reused by the translucent chrome. No bitmap readback. */
 internal class ChatBackdrop(val layer: GraphicsLayer, val hostView: android.view.View? = null) {
+    var windowReaders by mutableIntStateOf(0)
     var viewport: LayoutCoordinates? = null
     private var capturedCoordinates by mutableStateOf<LayoutCoordinates?>(null)
 
@@ -174,26 +175,48 @@ internal fun FrostedGlass(
 /** One cached gradient draw. No backdrop sampling, offscreen targets or Gaussian passes. */
 @Composable
 internal fun HeaderBackdrop(modifier: Modifier) {
-    HeaderFade(modifier)
+    HeaderFade(modifier, androidx.compose.material3.MaterialTheme.colorScheme.background)
 }
 
 @Composable
-internal fun HeaderFade(modifier: Modifier, color: Color = Color.White, fadeIn: Boolean = false) {
+internal fun HeaderFade(
+    modifier: Modifier,
+    color: Color = Color.White,
+    fadeIn: Boolean = false,
+    solidUntil: Float = .44f,
+) {
+    ChromeFade(modifier, color, fadeIn = fadeIn, fromBottom = false, solidUntil = solidUntil)
+}
+
+@Composable
+internal fun FooterFade(modifier: Modifier, color: Color) {
+    ChromeFade(modifier, color, fadeIn = false, fromBottom = true, solidUntil = .44f)
+}
+
+@Composable
+private fun ChromeFade(
+    modifier: Modifier,
+    color: Color,
+    fadeIn: Boolean,
+    fromBottom: Boolean,
+    solidUntil: Float,
+) {
     Box(
         modifier.then(
             Modifier.drawWithCache {
                 val stops =
                     (0..16)
                         .map { i ->
-                            val t = i / 16f
-                            val fade = ((t - .44f) / .56f).coerceIn(0f, 1f)
+                            val position = i / 16f
+                            val t = if (fromBottom) 1f - position else position
+                            val fade = ((t - solidUntil) / (1f - solidUntil)).coerceIn(0f, 1f)
                             val rise = if (fadeIn) (t / .32f).coerceIn(0f, 1f) else 1f
                             val alpha =
                                 rise *
                                     rise *
                                     (3f - 2f * rise) *
                                     (1f - fade * fade * (3f - 2f * fade))
-                            t to color.copy(alpha = color.alpha * alpha)
+                            position to color.copy(alpha = color.alpha * alpha)
                         }
                         .toTypedArray()
                 val brush = Brush.verticalGradient(*stops)

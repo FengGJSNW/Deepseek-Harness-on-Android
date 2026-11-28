@@ -44,6 +44,23 @@ internal class ContinuousShape(
         bottomStart: CornerSize,
     ) = ContinuousShape(topStart, topEnd, bottomEnd, bottomStart)
 
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ContinuousShape) return false
+        return topStart == other.topStart &&
+            topEnd == other.topEnd &&
+            bottomEnd == other.bottomEnd &&
+            bottomStart == other.bottomStart
+    }
+
+    override fun hashCode(): Int {
+        var result = topStart.hashCode()
+        result = 31 * result + topEnd.hashCode()
+        result = 31 * result + bottomEnd.hashCode()
+        result = 31 * result + bottomStart.hashCode()
+        return result
+    }
+
     override fun createOutline(
         size: Size,
         topStart: Float,

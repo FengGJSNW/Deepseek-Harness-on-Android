@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,7 +27,7 @@ internal fun SandboxSearchField(
     Row(
         Modifier.fillMaxWidth()
             .clip(ContinuousShape(16.dp))
-            .background(DshaSurface.inset)
+            .background(settingsInsetColor)
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -36,7 +37,7 @@ internal fun SandboxSearchField(
             change,
             Modifier.weight(1f).padding(start = 10.dp),
             singleLine = true,
-            textStyle = PrismTypography.body.copy(color = WhaleInk),
+            textStyle = PrismTypography.body.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(WhaleBlue),
             decorationBox = { field ->
                 Box {
@@ -58,10 +59,14 @@ internal fun SandboxAccessPane(conversation: Conversation) {
     val navigate = LocalSettingsNavigation.current
     var query by remember(conversation.id) { mutableStateOf("") }
     val visible = records.filter {
-        !it.deleting && (query.isBlank() || it.name.contains(query, true))
+        !it.deleting &&
+            matchesTags(
+                query,
+                listOf(it.name, it.id, it.base.name, "Sandbox", if (it.internet) "联网" else "离线"),
+            )
     }
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().background(settingsPageColor),
         contentPadding =
             PaddingValues(
                 start = 16.dp,
@@ -102,29 +107,25 @@ internal fun SandboxAccessPane(conversation: Conversation) {
                 }
             }
         }
+        item { SandboxSectionHeading("可用环境", visible.size.toString()) }
         items(visible, key = { it.id }) { record ->
-            SettingsGroup {
-                ToggleSetting(
-                    record.name,
-                    record.preset.profile.title +
-                        " · " +
-                        sandboxPhase(states[record.scope.key]?.phase),
-                    record.allows(conversation.id, conversation.projectId),
-                ) {
+            SandboxAccessCard(
+                name = record.name,
+                profile = record.preset.profile.title,
+                phase = states[record.scope.key]?.phase,
+                allowed = record.allows(conversation.id, conversation.projectId),
+                allow = {
                     manager.allowSession(record.id, conversation.id, it)
                     if (it && conversation.sandboxId.isBlank()) {
                         conversation.sandboxId = record.id
                         AssistantState.persist()
                     }
-                }
-                SettingsLink(AppIcons.Terminal, "打开用户终端", "${record.name} · Sandbox 内 root") {
-                    WorkspaceState.openUserTerminal(record.id)
-                }
-                SettingsLink(AppIcons.FolderOpen, "磁盘挂载", "设置 ${record.name} 可以使用的数据磁盘") {
-                    WorkspaceState.open(WorkspaceTab.SandboxDisks(record.id))
-                }
-            }
+                },
+                terminal = { WorkspaceState.openUserTerminal(record.id) },
+                disks = { WorkspaceState.open(WorkspaceTab.SandboxDisks(record.id)) },
+            )
         }
+
         if (visible.isEmpty())
             item {
                 Text(

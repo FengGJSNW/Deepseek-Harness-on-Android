@@ -794,6 +794,7 @@ this.socket.onerror=this.handle_error.bind(this)}}};nd.prototype.send=function(a
 
 /* DSHA guest control. The guest receives no Android filesystem or arbitrary native-call bridge. */
 let vm,
+  binarySnapshots = false,
   boot = '',
   loggingIn = false,
   configured = false,
@@ -805,7 +806,7 @@ let pty = [],
   netSocket,
   rpcSequence = 0;
 const rpc = new Map();
-const emit = (message) => postMessage(message);
+const emit = (message, transfer = []) => postMessage(message, transfer);
 const quote = (s) => "'" + String(s).replaceAll("'", "'\\''") + "'";
 const to64 = (bytes) => {
   let text = '';
@@ -815,7 +816,7 @@ const to64 = (bytes) => {
 };
 const utf64 = (s) => to64(new TextEncoder().encode(s));
 const from64 = (s) => Uint8Array.from(atob(s.replace(/\s/g, '')), (c) => c.charCodeAt(0));
-const call = (type, fields) =>
+const call = (type, fields, transfer = []) =>
   new Promise((resolve, reject) => {
     const id = ++rpcSequence;
     const timer = setTimeout(() => {
@@ -823,7 +824,7 @@ const call = (type, fields) =>
       reject(new Error(type + ' timed out'));
     }, 30000);
     rpc.set(id, { resolve, reject, timer });
-    emit({ type, id, ...fields });
+    emit({ type, id, ...fields }, transfer);
   });
 // This WebSocket is an in-process Wisp protocol adapter. No remote relay is used.
 self.WebSocket = class {
@@ -861,7 +862,9 @@ function serial(byte) {
     if (!configured && /(?:~|\/)\s*[#%]\s*$/.test(boot)) {
       configured = true;
       vm.serial0_send(
-        'stty -echo; mkdir -p /workspace /dsha /dev/pts; mount -t devpts devpts /dev/pts 2>/dev/null; mount --bind /mnt/workspace /workspace; chmod +x /mnt/dsha-guest; /mnt/dsha-guest /dev/ttyS1 >/tmp/dsha-broker.log 2>&1 &\n',
+        'stty -echo; mkdir -p /workspace /dsha /dev/pts; mount -t devpts devpts /dev/pts 2>/dev/null; mount --bind /mnt/workspace /workspace; chmod +x /mnt/dsha-guest; ' +
+        "mkdir -p /dev/shm && (grep -q ' /dev/shm ' /proc/mounts || mount -t tmpfs -o nodev,nosuid,mode=1777 tmpfs /dev/shm) && export TMPDIR=/dev/shm; " +
+        '/mnt/dsha-guest /dev/ttyS1 >/tmp/dsha-broker.log 2>&1 &\n',
       );
     }
   }
@@ -922,6 +925,7 @@ function daemonByte(byte) {
       stdout: merge(job.out),
       stderr: merge(job.err),
       exitCode: Number(new TextDecoder().decode(data)),
+      timedOut: job.timedOut === true,
       truncated: job.bytes > job.limit,
     });
   }
@@ -930,12 +934,49 @@ function controlSend(text) {
   vm.serial_send_bytes(1, new TextEncoder().encode(text + '\n'));
 }
 
+// The native side expands each block before the atomic write. The persisted v86 format stays raw.
+async function transferSnapshot(state, binary = binarySnapshots) {
+  const rawChunk = 192 * 1024;
+  const blockSize = 768 * 1024;
+  for (let offset = 0; offset < state.length; offset += blockSize) {
+    const block = state.subarray(offset, offset + blockSize);
+    if (binary) {
+      const frame = new ArrayBuffer(8 + block.length);
+      new Uint8Array(frame, 8).set(block);
+      try {
+        await call('stateBinary', { offset, frame }, [frame]);
+      } catch (error) {
+        // A synchronous bridge failure is distinct from a native storage error.
+        // Restart the atomic write before replaying all blocks through the text path.
+        if (!String(error).includes('BINARY_BRIDGE_UNAVAILABLE:')) throw error;
+        binarySnapshots = false;
+        await call('stateBegin', { size: state.length });
+        return transferSnapshot(state, false);
+      }
+      continue;
+    }
+    if (typeof CompressionStream === 'function') {
+      const stream = new Blob([block]).stream().pipeThrough(new CompressionStream('gzip'));
+      const packed = new Uint8Array(await new Response(stream).arrayBuffer());
+      if (packed.length <= 512 * 1024 && packed.length < block.length * 0.8) {
+        await call('stateChunk', { offset, rawSize: block.length, data: to64(packed) });
+        continue;
+      }
+    }
+    for (let start = 0; start < block.length; start += rawChunk)
+      await call('stateChunk', { offset: offset + start, data: to64(block.subarray(start, start + rawChunk)) });
+  }
+}
+
 async function handle(m) {
   switch (m.type) {
     case 'boot': {
+      binarySnapshots = m.binarySnapshots === true;
+      // Retain only the WASM module, not the boot message and its large state image.
+      const wasm = m.wasm;
       vm = new V86({
         wasm_fn: async (imports) =>
-          (await WebAssembly.instantiate(m.wasm, imports)).instance.exports,
+          (await WebAssembly.instantiate(wasm, imports)).instance.exports,
         bios: { buffer: m.bios },
         vga_bios: { buffer: m.vgabios },
         bzimage: { buffer: m.kernel },
@@ -955,7 +996,12 @@ async function handle(m) {
       vm.add_listener('serial1-output-byte', daemonByte);
       await new Promise((resolve) => vm.add_listener('emulator-loaded', resolve));
       if (m.state) {
-        await vm.restore_state(m.state);
+        try {
+          await vm.restore_state(m.state);
+        } finally {
+          // v86 has consumed the input; do not keep the snapshot alive during the session.
+          m.state = undefined;
+        }
         await vm.run();
         ready = configured = true;
         emit({ type: 'ready', restored: true, pty: true });
@@ -985,6 +1031,7 @@ async function handle(m) {
       };
       if (!job.pty)
         job.timer = setTimeout(() => {
+          job.timedOut = true;
           controlSend('K ' + m.id);
         }, m.timeout || 30000);
       processes.set(m.id, job);
@@ -1045,13 +1092,55 @@ async function handle(m) {
           return { name, mode: inode.mode, size: inode.size, link: inode.symlink || '' };
         });
       }
+      if (m.action === 'preview') {
+        if (!path.startsWith('/alpine/workspace/') ||
+            !Number.isInteger(m.lines) || m.lines < 1 || m.lines > 100 ||
+            !Number.isInteger(m.limit) || m.limit < 1 || m.limit > 65536)
+          throw new Error('Invalid bounded workspace preview');
+        // Resolve each component without following links; keep the final inode for the read.
+        const parts = path.split('/').filter(Boolean);
+        let id = 0;
+        for (let i = 0; i < parts.length; i++) {
+          id = fs.Search(id, parts[i]);
+          if (id === -1) throw new Error('Guest preview target does not exist');
+          const type = fs.GetInode(id).mode & 61440;
+          if (type !== (i === parts.length - 1 ? 32768 : 16384))
+            throw new Error('Guest preview requires ordinary directories and a regular file');
+        }
+        const inode = fs.GetInode(id);
+        const data = await fs.Read(id, 0, Math.min(m.limit, inode.size));
+        let end = data.length, lines = 0;
+        for (let i = 0; i < data.length; i++) {
+          if (data[i] === 10 && ++lines === m.lines) { end = i + 1; break; }
+        }
+        result = { data: to64(data.subarray(0, end)),
+          truncated: lines < m.lines && inode.size > data.length };
+      }
       if (m.action === 'read') {
         const found = locate();
         if (found.id === -1) throw new Error('Guest file does not exist');
         const inode = fs.GetInode(found.id);
         if ((inode.mode & 61440) !== 32768) throw new Error('Guest path is not a regular file');
-        const length = Math.min(196608, Math.max(0, inode.size - m.offset));
-        result = { data: to64(await fs.Read(found.id, m.offset, length)), size: inode.size };
+        if (!Number.isSafeInteger(m.offset) || m.offset < 0) throw new Error('Invalid guest file offset');
+        const requested = m.length === undefined ? 196608 : m.length;
+        if (!Number.isSafeInteger(requested) || requested < 0 || requested > (m.binary ? 786432 : 393216))
+          throw new Error('Invalid guest file chunk length');
+        const length = Math.min(requested, Math.max(0, inode.size - m.offset));
+        const data = await fs.Read(found.id, m.offset, length);
+        if (m.binary) {
+          if (!Number.isInteger(m.token) || m.token < 1 || m.token > 2147483647 ||
+              m.id !== 'file:' + m.token || inode.size > 2147483647)
+            throw new Error('Invalid guest file binary request');
+          const frame = new ArrayBuffer(12 + data.length);
+          const header = new DataView(frame);
+          header.setUint32(0, m.token, true);
+          header.setUint32(4, m.offset, true);
+          header.setUint32(8, inode.size, true);
+          new Uint8Array(frame, 12).set(data);
+          emit({ type: 'fileBinary', id: m.id, frame }, [frame]);
+          break;
+        }
+        result = { data: to64(data), size: inode.size };
       }
       if (m.action === 'write' || m.action === 'symlink') {
         const parent = ensureDir(path.slice(0, path.lastIndexOf('/'))),
@@ -1089,9 +1178,14 @@ async function handle(m) {
       await vm.stop();
       try {
         const state = new Uint8Array(await vm.save_state());
-        for (let offset = 0; offset < state.length; offset += 196608)
-          await call('stateChunk', { offset, data: to64(state.subarray(offset, offset + 196608)) });
-        await call('stateCommit', { size: state.length });
+        await call('stateBegin', { size: state.length });
+        try {
+          await transferSnapshot(state);
+          await call('stateCommit', { size: state.length });
+        } catch (error) {
+          try { await call('stateAbort', {}); } catch { /* Keep the original failure. */ }
+          throw error;
+        }
         emit({ type: 'result', id: m.id, size: state.length });
       } finally {
         await vm.run();

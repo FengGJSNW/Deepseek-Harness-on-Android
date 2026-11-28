@@ -95,8 +95,12 @@ class ProjectMemoryTest {
         ui.onNodeWithText(projectName).assertIsDisplayed()
         ui.onAllNodes(hasText("整理今天的想法") and hasAnyAncestor(hasTestTag("session-drawer")))
             .assertCountEquals(1)
+        val history = ui.onNodeWithTag("drawer-history")
+        history.performScrollToKey("more-$projectId")
         ui.onNodeWithText("展开显示").assertIsDisplayed().performClick()
+        history.performScrollToKey("more-$projectId")
         ui.onNodeWithText("收起").assertIsDisplayed().performClick()
+        history.performScrollToKey(DrawerItem.Group(projectId))
         val glyph =
             ui.onAllNodesWithTag("session-more-glyph", useUnmergedTree = true)
                 .onFirst()

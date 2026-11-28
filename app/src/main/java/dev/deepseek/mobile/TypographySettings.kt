@@ -10,13 +10,39 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun TypographySettings() {
+internal fun TypographyPage(topInset: Dp) {
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = topInset + 10.dp,
+                bottom = pageBottomInset + 28.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        DshaCard(
+            modifier = Modifier.fillMaxWidth().testTag("font-preview-card"),
+            padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            spacing = 6.dp,
+        ) {
+            TypographyPreview()
+        }
+        TypographySettings()
+    }
+}
+
+@Composable
+private fun TypographySettings() {
     var otherExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var licenses by remember { mutableStateOf(false) }
@@ -35,7 +61,7 @@ internal fun TypographySettings() {
             Surface(
                 modifier = Modifier.fillMaxWidth().testTag("font-preset-${preset.key}"),
                 shape = ContinuousShape(14.dp),
-                color = if (FontSettings.preset == preset) Color(0xFFF3F3F3) else Color.Transparent,
+                color = if (FontSettings.preset == preset) settingsCardColor else Color.Transparent,
                 onClick = {
                     FontSettings.preset = preset
                     FontSettings.changed()
@@ -50,25 +76,71 @@ internal fun TypographySettings() {
                         Text(preset.detail, fontSize = 11.sp, color = WhaleMuted)
                     }
                     if (FontSettings.preset == preset)
-                        Icon(AppIcons.Check, "已选", Modifier.size(17.dp), tint = WhaleInk)
+                        Icon(
+                            AppIcons.Check,
+                            "已选",
+                            Modifier.size(17.dp),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
                 }
             }
         }
+    val fontContext = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var importing by remember { mutableStateOf(false) }
+    var importError by remember { mutableStateOf("") }
+    val picker =
+        androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri != null)
+                scope.launch {
+                    importing = true
+                    try {
+                        ImportedReadingFont.importFile(fontContext, uri)
+                        importError = ""
+                    } catch (e: Exception) {
+                        importError = e.localizedMessage ?: "无法读取该字体文件"
+                    } finally {
+                        importing = false
+                    }
+                }
+        }
+    SettingsGroup {
+        if (ImportedReadingFont.face != null)
+            SettingsLink(
+                AppIcons.Description,
+                ImportedReadingFont.label,
+                if (
+                    FontSettings.preset == FontPreset.OTHER &&
+                        FontSettings.otherFamily == ImportedReadingFont.FAMILY
+                )
+                    "已选"
+                else "本机字体",
+            ) {
+                ImportedReadingFont.select()
+            }
+        SettingsLink(AppIcons.Add, "导入自定义字体", if (importing) "正在读取" else "选择 TTF 或 OTF 文件") {
+            if (!importing)
+                picker.launch(
+                    arrayOf(
+                        "font/*",
+                        "application/font-sfnt",
+                        "application/x-font-ttf",
+                        "application/octet-stream",
+                    ),
+                )
+        }
+    }
+    if (importError.isNotBlank()) Text(importError, style = PrismTypography.footnote)
     DshaButton(style = DshaButtonStyle.Plain, onClick = { otherExpanded = !otherExpanded }) {
-        Text(if (otherExpanded) "收起其他字体" else "其他字体…")
+        DshaButtonLabel(if (otherExpanded) "收起其他字体" else "其他字体…")
     }
     DisclosureBody(otherExpanded) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(
-                query,
-                { query = it },
-                label = { Text("搜索系统字族") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                visualTransformation = UprightSymbols.transformation,
-            )
+            DshaInputField("搜索系统字族", query, { query = it })
             DshaFonts.systemFamilies
-                .filter { it.contains(query, true) }
+                .filter { matchesTags(query, listOf(it, "系统字体")) }
                 .forEach { family ->
                     DshaButton(
                         style = DshaButtonStyle.Plain,
@@ -80,6 +152,10 @@ internal fun TypographySettings() {
                     ) {
                         Text(
                             family,
+                            modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             fontFamily =
                                 androidx.compose.ui.text.font.FontFamily(
                                     android.graphics.Typeface.create(
@@ -96,7 +172,7 @@ internal fun TypographySettings() {
                     }
                 }
             installed
-                .filter { it.title.contains(query, true) }
+                .filter { matchesTags(query, listOf(it.title, it.id, "已安装字体")) }
                 .take(shown)
                 .forEach { face ->
                     DshaButton(
@@ -107,7 +183,11 @@ internal fun TypographySettings() {
                             FontSettings.changed()
                         },
                     ) {
-                        Text(face.title, fontSize = 12.sp, maxLines = 1)
+                        DshaButtonLabel(
+                            face.title,
+                            Modifier.weight(1f, fill = false),
+                            fontSize = 12.sp,
+                        )
                         if (
                             FontSettings.preset == FontPreset.OTHER &&
                                 FontSettings.otherFamily == face.id
@@ -115,9 +195,9 @@ internal fun TypographySettings() {
                             Icon(AppIcons.Check, null, Modifier.padding(start = 8.dp).size(16.dp))
                     }
                 }
-            if (installed.count { it.title.contains(query, true) } > shown)
+            if (installed.count { matchesTags(query, listOf(it.title, it.id, "已安装字体")) } > shown)
                 DshaButton(style = DshaButtonStyle.Plain, onClick = { shown += 30 }) {
-                    Text("显示更多")
+                    DshaButtonLabel("显示更多")
                 }
             Text("可用字形取决于系统；未公开的字体特性不提供模拟开关。", fontSize = 11.sp, color = WhaleMuted)
         }
@@ -160,11 +240,13 @@ internal fun TypographySettings() {
     }
     if (DshaFonts.error.isNotBlank())
         Text(DshaFonts.error, color = Color(0xFFAF503E), fontSize = 12.sp)
-    Row {
-        DshaButton(style = DshaButtonStyle.Plain, onClick = { FontSettings.reset() }) {
-            Text("恢复默认")
+    DshaActionRow {
+        DshaButton(style = DshaButtonStyle.Tonal, onClick = { FontSettings.reset() }) {
+            DshaButtonLabel("恢复默认")
         }
-        DshaButton(style = DshaButtonStyle.Plain, onClick = { licenses = true }) { Text("字体许可") }
+        DshaButton(style = DshaButtonStyle.Tonal, onClick = { licenses = true }) {
+            DshaButtonLabel("字体许可")
+        }
     }
     if (licenses) {
         val context = LocalContext.current
@@ -186,32 +268,35 @@ internal fun TypographySettings() {
                             }
                     }
             }
-        AlertDialog(
-            onDismissRequest = { licenses = false },
-            shape = ContinuousShape(24.dp),
-            title = { Text("开源字体 · SIL OFL 1.1") },
-            text = {
-                Text(
-                    body,
-                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                    fontSize = 11.sp,
-                )
-            },
-            confirmButton = {
-                DshaButton(style = DshaButtonStyle.Plain, onClick = { licenses = false }) {
-                    Text("完成")
-                }
-            },
-        )
+        WhaleSheet("开源字体 · SIL OFL 1.1", close = { licenses = false }) {
+            Text(body, fontSize = 11.sp)
+            DshaTonalButton(
+                onClick = { licenses = false },
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                DshaButtonLabel("完成")
+            }
+        }
     }
 }
 
 @Composable
-internal fun TypographyPreview() {
-    Text("实时预览", fontSize = 11.sp, color = WhaleMuted)
+private fun TypographyPreview() {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(
+            "排版预览",
+            Modifier.weight(1f).padding(end = 8.dp),
+            style = PrismTypography.headline,
+        )
+        Text(
+            (FontSettings.scale * 100).toInt().toString() + "% · " + FontSettings.weight,
+            style = PrismTypography.footnote,
+        )
+    }
     Surface(
         Modifier.fillMaxWidth().heightIn(min = 136.dp, max = 176.dp).testTag("typography-preview"),
         color = Color(0xFFFAF9F6),
+        contentColor = WhaleInk,
         shape = ContinuousShape(16.dp),
     ) {
         Box(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {

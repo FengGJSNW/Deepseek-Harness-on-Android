@@ -75,8 +75,8 @@ internal fun WorktreeReview(tree: Worktree, close: () -> Unit) {
                 color = Color(0xFFB17A2C),
                 modifier = Modifier.padding(vertical = 10.dp),
             )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            DshaTextButton(
+        DshaActionRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DshaTonalButton(
                 onClick = {
                     busy = true
                     jobs.launch {
@@ -102,9 +102,9 @@ internal fun WorktreeReview(tree: Worktree, close: () -> Unit) {
                 },
                 enabled = !busy,
             ) {
-                Text("丢弃副本")
+                DshaButtonLabel("丢弃副本")
             }
-            DshaTextButton(
+            DshaTonalButton(
                 onClick = {
                     busy = true
                     jobs.launch {
@@ -140,7 +140,7 @@ internal fun WorktreeReview(tree: Worktree, close: () -> Unit) {
                 enabled = !busy && changes.isNotEmpty(),
                 modifier = Modifier.testTag("worktree-merge"),
             ) {
-                Text("合并到工作区")
+                DshaButtonLabel("合并到工作区")
             }
         }
     }
@@ -160,24 +160,22 @@ internal fun InstructionEditor(scopeName: String, projectId: String, close: () -
         hash = value.getString("sha256")
     }
     WhaleSheet(
-        if (scopeName == "project") "项目工作指令"
+        if (scopeName == "session") "当前会话工作指令"
+        else if (scopeName == "project") "项目工作指令"
         else if (scopeName == "personality") "人格指令" else "全局工作指令",
         "由你维护，Agent 只读。项目指令细化全局指令；记忆只保存偏好与事实。",
         close,
     ) {
-        OutlinedTextField(
+        DshaInputField(
+            "指令内容",
             text,
             { text = it },
-            Modifier.fillMaxWidth()
-                .heightIn(min = 180.dp, max = 380.dp)
-                .testTag("instruction-editor"),
-            textStyle =
-                MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 21.sp),
-            shape = ContinuousShape(14.dp),
-            visualTransformation = UprightSymbols.transformation,
+            Modifier.fillMaxWidth().heightIn(max = 380.dp).testTag("instruction-editor"),
+            lines = 5,
+            maxLines = 12,
         )
         if (message.isNotBlank()) Text(message, fontSize = 12.sp, color = WhaleMuted)
-        DshaTextButton(
+        DshaTonalButton(
             onClick = {
                 jobs.launch {
                     runCatching {
@@ -191,7 +189,7 @@ internal fun InstructionEditor(scopeName: String, projectId: String, close: () -
             },
             modifier = Modifier.align(Alignment.End),
         ) {
-            Text("保存指令")
+            DshaButtonLabel("保存指令")
         }
     }
 }

@@ -79,6 +79,15 @@ internal fun conversationGroupKeys(groups: List<List<ChatEntry>>): List<String> 
     }
 }
 
+/** Merge provider chunks within one activity block; never merge across an interim reply. */
+internal fun mergedTimelineReasoning(entries: List<ChatEntry>): ChatEntry? {
+    val parts = entries.filter {
+        it.type in setOf("reasoning", "stream_reasoning") && it.text.isNotBlank()
+    }
+    if (parts.isEmpty()) return null
+    return parts.last().copy(text = parts.joinToString("\n\n") { it.text })
+}
+
 @Composable
 internal fun AgentTimeline(
     entries: List<ChatEntry>,
@@ -86,157 +95,140 @@ internal fun AgentTimeline(
     showHeader: Boolean = true,
     owner: String = "",
     completed: Boolean = false,
+    taskStatus: String? = null,
+    startedAt: Long = 0L,
+    finishedAt: Long = 0L,
 ) {
-    val finalIndex = entries.indexOfLast {
-        it.type == "assistant" &&
-            (it.text.isNotBlank() || it.files.isNotEmpty() || it.images.isNotEmpty())
-    }
-    val fold = completed && finalIndex > 0
-    var expanded by
-        androidx.compose.runtime.saveable.rememberSaveable(
-            owner,
-            entries.firstOrNull()?.taskId,
-            completed,
-        ) {
-            mutableStateOf(false)
-        }
+    val timelineStatus = taskStatus ?: if (completed) "done" else ""
+    val settled = completed || timelineStatus in setOf("done", "failed", "cancelled", "interrupted")
+    val presented =
+        remember(entries, settled) { if (settled) workArtifactEntries(entries) else entries }
+    val presentation = remember(presented) { completedWorkTimeline(presented) }
+    var showDetails by remember(settled) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (showHeader) AgentMessageHeader(name)
-        if (fold) {
-            val count = entries.take(finalIndex).count { it.type in setOf("tool", "terminal") }
-            ActivityCard(Modifier.testTag("work-details-card")) {
-                DisclosureHeader(
-                    "工作详情",
-                    expanded,
-                    Modifier.testTag("work-details-toggle"),
-                    detail = if (count > 0) "$count 项执行" else "",
-                    onClick = { expanded = !expanded },
+        androidx.compose.foundation.text.selection.DisableSelection {
+            if (showHeader) AgentMessageHeader(name)
+            if (settled) {
+                Text(
+                    workDurationLabel(startedAt, finishedAt),
+                    color = WhaleMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 4.dp).testTag("work-duration"),
                 )
-                DisclosureBody(expanded, Modifier.testTag("work-details-body")) {
-                    Column {
-                        ActivityDivider()
-                        TimelineEntries(entries.subList(0, finalIndex), owner, inCard = true)
-                    }
-                }
+                if (timelineStatus in setOf("failed", "cancelled", "interrupted"))
+                    Text(activityStatusLabel(timelineStatus), color = WhaleMuted, fontSize = 12.sp)
+                if (presentation.details.isNotEmpty())
+                    DisclosureHeader(
+                        "工作详情",
+                        showDetails,
+                        Modifier.testTag("work-details-toggle"),
+                        compact = true,
+                        onClick = { showDetails = !showDetails },
+                    )
             }
-            TimelineEntries(entries.drop(finalIndex), owner)
-        } else TimelineEntries(entries, owner)
-    }
-}
-
-private val ChatEntry.isToolEntry: Boolean
-    get() = type == "tool" || type == "terminal"
-
-private val ChatEntry.isActivityEntry: Boolean
-    get() = isToolEntry || type == "reasoning" || type == "stream_reasoning"
-
-@Composable
-private fun TimelineEntries(entries: List<ChatEntry>, owner: String, inCard: Boolean = false) {
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(if (inCard) 0.dp else 8.dp),
-    ) {
-        var index = 0
-        while (index < entries.size) {
-            val entry = entries[index]
-            if (inCard && index > 0) ActivityDivider()
-            if (!inCard && entry.isActivityEntry) {
-                val start = index++
-                while (index < entries.size && entries[index].isActivityEntry) index++
-                val activity = entries.subList(start, index)
-                ActivityCard(Modifier.testTag("agent-activity-card")) {
-                    TimelineEntries(activity, owner, inCard = true)
-                }
-            } else if (entry.isToolEntry) {
-                val start = index++
-                while (index < entries.size && entries[index].isToolEntry) index++
-                ToolGroup(entries.subList(start, index), framed = false)
-            } else {
-                when (entry.type) {
-                    "reasoning",
-                    "stream_reasoning" -> ThinkingDisclosure(entry, owner, framed = false)
-                    else ->
-                        Box(
-                            if (inCard) Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                            else Modifier,
-                        ) {
-                            if (entry.type == "changes") ChangesCard(entry.text)
-                            else
-                                ChatMessage(
-                                    if (entry.type == "stream_assistant")
-                                        entry.copy(type = "assistant")
-                                    else entry,
-                                    showHeader = false,
-                                )
-                        }
-                }
-                index++
+        }
+        if (settled) {
+            DisclosureBody(showDetails, Modifier.testTag("work-details")) {
+                WorkTimelineContent(presentation.details, owner, timelineStatus, "history")
             }
+            WorkTimelineContent(presentation.report, owner, timelineStatus, "report")
+        } else {
+            WorkTimelineContent(presented, owner, timelineStatus, "live")
         }
     }
 }
 
 @Composable
-internal fun ToolGroup(entries: List<ChatEntry>, framed: Boolean = true) {
+internal fun ToolGroup(entries: List<ChatEntry>, framed: Boolean = true, taskStatus: String = "") {
     var expanded by remember { mutableStateOf(false) }
     var detail by remember { mutableIntStateOf(-1) }
+    val readingAction = LocalConversationReadingAction.current
+    val statuses = entries.map { entry ->
+        val status =
+            if (entry.type == "terminal")
+                AgentService.current?.terminal?.runs?.get(entry.text)?.status.orEmpty()
+            else runCatching { JSONObject(entry.text).optString("status") }.getOrDefault("")
+        workActivityStatus(status, taskStatus)
+    }
+    val labels = entries.mapIndexed { index, entry ->
+        if (entry.type == "terminal") {
+            val run = AgentService.current?.terminal?.runs?.get(entry.text)
+            workActivityLabel("terminal_exec", statuses[index]) { key ->
+                if (key == "command") run?.command.orEmpty() else ""
+            }
+        } else {
+            val data = runCatching { JSONObject(entry.text) }.getOrNull()
+            val args = data?.optJSONObject("args")
+            workActivityLabel(data?.optString("name").orEmpty(), statuses[index]) { key ->
+                (args?.opt(key) as? String).orEmpty()
+            }
+        }
+    }
+    val focused = labels.getOrNull(workActivityFocus(statuses))
+    val active = statuses.any {
+        workStatusPhase(it) in setOf(WorkStatusPhase.ACTIVE, WorkStatusPhase.QUEUED)
+    }
+
+    LaunchedEffect(active) {
+        if (!active) {
+            expanded = false
+            detail = -1
+        }
+    }
+    val failures = statuses.count { workStatusPhase(it) == WorkStatusPhase.FAILED }
+    val stopped = statuses.count { it in setOf("cancelled", "interrupted", "stopped") }
+    val summary =
+        "${entries.size} 项" +
+            (if (failures > 0) " · $failures 失败" else "") +
+            (if (stopped > 0) " · $stopped 已停止" else "")
     ActivityCard(Modifier.testTag("tool-group"), framed) {
         DisclosureHeader(
-            "${entries.size} 项执行",
+            if (active) focused?.text ?: "正在执行" else "执行了 ${entries.size} 项操作",
             expanded,
             Modifier.testTag("tool-group-toggle"),
+            compact = !framed,
+            detail = if (active) summary else summary.substringAfter(" 项", "").removePrefix(" · "),
+            statusKind = if (active) focused?.kind ?: WorkStatusKind.TOOL else WorkStatusKind.TOOL,
+            status =
+                when {
+                    active -> focused?.status.orEmpty()
+                    failures > 0 -> "failed"
+                    stopped > 0 -> "interrupted"
+                    statuses.all { workStatusPhase(it) == WorkStatusPhase.COMPLETED } -> "done"
+                    else -> ""
+                },
             onClick = { expanded = !expanded },
         )
         DisclosureBody(expanded, Modifier.testTag("tool-group-body")) {
-            Column {
-                ActivityDivider()
-                Column(Modifier.padding(start = 11.dp, end = 11.dp, bottom = 7.dp)) {
+            ActivityDetailRail {
+                Column(Modifier.padding(end = 3.dp, bottom = 4.dp)) {
                     entries.forEachIndexed { i, entry ->
-                        val run =
-                            if (entry.type == "terminal")
-                                AgentService.current?.terminal?.runs?.get(entry.text)
-                            else null
-                        val data =
-                            if (entry.type == "tool")
-                                runCatching { JSONObject(entry.text) }.getOrNull()
-                            else null
-                        val label =
-                            run?.command
-                                ?: data?.optJSONObject("args")?.optString("command")?.takeIf {
-                                    it.isNotBlank()
-                                }
-                                ?: data
-                                    ?.let {
-                                        val action = toolLabel(it.optString("name"))
-                                        val path =
-                                            it.optJSONObject("args")?.optString("path").orEmpty()
-                                        if (path.isNotBlank())
-                                            "$action · ${path.substringAfterLast('/')}"
-                                        else action
-                                    }
-                                    .orEmpty()
-                        val status = run?.status ?: data?.optString("status").orEmpty()
+                        val label = labels[i]
+                        val status = label.status
+                        val kind = label.kind
+                        val interactions = remember {
+                            androidx.compose.foundation.interaction.MutableInteractionSource()
+                        }
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable { detail = if (detail == i) -1 else i }
-                                .padding(vertical = 10.dp)
+                                .dshaPressFeedback(interactions, shape = ContinuousShape(8.dp))
+                                .clickable(interactionSource = interactions, indication = null) {
+                                    readingAction()
+                                    detail = if (detail == i) -1 else i
+                                }
+                                .heightIn(min = 36.dp)
+                                .padding(vertical = 6.dp, horizontal = 4.dp)
                                 .testTag("tool-row-$i"),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                if (run != null) AppIcons.Terminal else AppIcons.Checklist,
-                                null,
-                                Modifier.size(15.dp),
-                                tint = WhaleMuted,
-                            )
-                            Text(
-                                label.ifBlank { "执行记录" },
+                            WorkStatusIcon(kind, status, Modifier.size(15.dp))
+                            WorkStatusText(
+                                label.text,
+                                status,
                                 Modifier.weight(1f).padding(horizontal = 8.dp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 12.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Normal,
                                 fontFamily =
-                                    if (run != null) DshaFonts.mono
+                                    if (kind == WorkStatusKind.TERMINAL) DshaFonts.mono
                                     else DshaFonts.family(FontRole.UI),
                             )
                             Text(
@@ -265,65 +257,90 @@ internal fun ToolGroup(entries: List<ChatEntry>, framed: Boolean = true) {
     }
 }
 
+private fun executionLabel(record: JSONObject) =
+    record.optJSONObject("result")?.optString("executor").orEmpty().ifBlank {
+        toolLabel(record.optString("name"))
+    }
+
 internal fun toolLabel(name: String) =
-    mapOf(
-        "terminal_status" to "检查终端连接",
-        "observe" to "查看屏幕",
-        "tap" to "点击",
-        "swipe" to "滑动",
-        "input_text" to "输入文字",
-        "workspace_read" to "读取文件",
-        "workspace_write" to "写入文件",
-        "workspace_list" to "列出文件",
-        "memory_read" to "读取记忆",
-        "memory_write" to "更新记忆",
-        "browser_open" to "打开网页",
-        "browser_search" to "官方搜索网页",
-        "browser_fetch" to "官方抓取网页",
-        "plugin_manager" to "管理 Agent 插件",
-        "plugin_call" to "运行 Agent 插件",
-        "browser_snapshot" to "查看网页",
-        "browser_source" to "查看网页源码",
-        "browser_act" to "操作网页",
-        "spawn_agent" to "启动子智能体",
-        "wait_agent" to "收集智能体结果",
-        "send_agent" to "追加说明",
-        "stop_agent" to "停止子智能体",
-        "publish_file" to "发布文件",
-        "attachment_read" to "读取附件",
-        "wait" to "等待",
-        "ask_user" to "等待回复",
-    )[name] ?: name
+    Operation.tools.find { it.method == name }?.title
+        ?: mapOf(
+            "terminal_status" to "检查终端连接",
+            "observe" to "查看屏幕",
+            "tap" to "点击",
+            "swipe" to "滑动",
+            "input_text" to "输入文字",
+            "workspace_read" to "读取文件",
+            "workspace_write" to "写入文件",
+            "workspace_list" to "列出文件",
+            "memory_read" to "读取记忆",
+            "memory_write" to "更新记忆",
+            "browser_open" to "打开网页",
+            "browser_search" to "搜索网页",
+            "browser_fetch" to "读取网页正文",
+            "plugin_manager" to "管理 Agent 插件",
+            "plugin_call" to "运行 Agent 插件",
+            "browser_snapshot" to "查看网页",
+            "browser_source" to "查看网页源码",
+            "browser_act" to "操作网页",
+            "spawn_agent" to "启动子智能体",
+            "wait_agent" to "收集智能体结果",
+            "send_agent" to "追加说明",
+            "stop_agent" to "停止子智能体",
+            "publish_file" to "发布文件",
+            "attachment_read" to "读取附件",
+            "wait" to "等待",
+            "ask_user" to "等待回复",
+        )[name]
+        ?: name
 
 @Composable
 private fun ToolDetail(entry: ChatEntry) {
     val data = runCatching { JSONObject(entry.text) }.getOrDefault(JSONObject())
     var full by remember { mutableStateOf(false) }
     var outputFull by remember { mutableStateOf(false) }
-    val args = data.optJSONObject("args")?.toString(2).orEmpty()
+    val args = data.optJSONObject("args")?.takeIf { it.length() > 0 }?.toString(2).orEmpty()
+    val result = data.opt("result")?.toString() ?: data.optString("summary", "执行中…")
+    var argsOverflow by remember(entry.text) { mutableStateOf(false) }
+    var outputOverflow by remember(entry.text) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth()
             .background(ReadingStyle.workSurface, ContinuousShape(12.dp))
             .animateContentSize(UiSpring.disclosure())
             .padding(12.dp),
     ) {
-        Text(toolLabel(data.optString("name")), fontSize = 12.sp)
+        Text(executionLabel(data), fontSize = 12.sp)
+        if (
+            Operation.tools.any { it.method == data.optString("name") } &&
+                data.optString("status") == "failed"
+        ) {
+            val navigate = LocalSettingsNavigation.current
+            DshaTextButton(onClick = { navigate("agents") }) { DshaButtonLabel("打开多模态模型设置") }
+        }
+        if (args.isNotBlank())
+            SelectionContainer {
+                Text(
+                    args,
+                    onTextLayout = { if (!full) argsOverflow = it.hasVisualOverflow },
+                    fontFamily = DshaFonts.mono,
+                    lineHeight = 18.sp,
+                    maxLines = if (full) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 11.sp,
+                )
+            }
+        if (full || argsOverflow)
+            DshaButton(style = DshaButtonStyle.Tonal, onClick = { full = !full }) {
+                DshaButtonLabel(
+                    if (full) "收起参数" else "查看完整参数",
+                    fontSize = 11.sp,
+                    color = WhaleMuted,
+                )
+            }
         SelectionContainer {
             Text(
-                args,
-                fontFamily = DshaFonts.mono,
-                lineHeight = 18.sp,
-                maxLines = if (full) Int.MAX_VALUE else 2,
-                overflow = TextOverflow.Ellipsis,
-                fontSize = 11.sp,
-            )
-        }
-        DshaTextButton(onClick = { full = !full }) {
-            Text(if (full) "收起参数" else "查看完整参数", fontSize = 11.sp, color = WhaleMuted)
-        }
-        SelectionContainer {
-            Text(
-                data.opt("result")?.toString() ?: data.optString("summary", "执行中…"),
+                result,
+                onTextLayout = { if (!outputFull) outputOverflow = it.hasVisualOverflow },
                 fontFamily = DshaFonts.mono,
                 lineHeight = 18.sp,
                 maxLines = if (outputFull) Int.MAX_VALUE else 8,
@@ -331,16 +348,21 @@ private fun ToolDetail(entry: ChatEntry) {
                 fontSize = 11.sp,
             )
         }
-        Row {
-            DshaTextButton(onClick = { outputFull = !outputFull }) {
-                Text(if (outputFull) "收起结果" else "展开结果", fontSize = 11.sp, color = WhaleMuted)
-            }
+        DshaActionRow {
+            if (outputFull || outputOverflow)
+                DshaButton(style = DshaButtonStyle.Tonal, onClick = { outputFull = !outputFull }) {
+                    DshaButtonLabel(
+                        if (outputFull) "收起结果" else "展开结果",
+                        fontSize = 11.sp,
+                        color = WhaleMuted,
+                    )
+                }
             if (data.optString("name").startsWith("browser_"))
-                DshaTextButton(
+                DshaTonalButton(
                     onClick = {
                         if (OfficialWebTool.fromMethod(data.optString("name")) != null) {
                             WorkspaceState.open(WorkspaceTab.OfficialBrowser(data.optString("id")))
-                            return@DshaTextButton
+                            return@DshaTonalButton
                         }
                         val id =
                             data.optJSONObject("result")?.optString("tab").orEmpty().ifBlank {
@@ -355,7 +377,7 @@ private fun ToolDetail(entry: ChatEntry) {
                         )
                     },
                 ) {
-                    Text("查看网页", fontSize = 11.sp, color = WhaleMuted)
+                    DshaButtonLabel("查看网页", fontSize = 11.sp, color = WhaleMuted)
                 }
         }
         Text(
@@ -401,7 +423,7 @@ internal fun BoxScope.ReasoningBubble() {
         ) {
             Column(Modifier.padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    AgentAvatar(24.dp)
+                    AgentAvatar(40.dp)
                     Text(
                         "${AgentIdentity.name}的思考",
                         Modifier.weight(1f).padding(start = 8.dp),

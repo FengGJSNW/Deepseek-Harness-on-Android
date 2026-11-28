@@ -9,6 +9,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.AnnotatedString
 
@@ -75,6 +77,7 @@ internal object MarkdownSelection {
             flushTable()
             output.add(
                 if (!markdown) selection.text
+                else if (kind == "raw") selection.text
                 else if (kind.startsWith("code:")) {
                     val fence = "`".repeat(maxOf(3, fenceSize(selection.text)))
                     "$fence${kind.substringAfter(':').replace("`", "")}\n${selection.text}\n$fence"
@@ -158,19 +161,49 @@ internal object MarkdownSelection {
     }
 }
 
-/** Keep Compose's selection handles and use the platform's floating menu with two copy actions. */
+private val LocalMarkdownSelectionOwner = compositionLocalOf { false }
+
+/**
+ * Keep Compose's selection handles and use the platform's floating menu with explicit copy formats.
+ */
 @Composable
 internal fun MarkdownSelectionContainer(modifier: Modifier, content: @Composable () -> Unit) {
+    if (LocalMarkdownSelectionOwner.current) {
+        androidx.compose.foundation.layout.Box(modifier) { content() }
+        return
+    }
     val clipboard = LocalClipboardManager.current
     val view = LocalView.current
     val fallback = LocalTextToolbar.current
-    val toolbar = remember(view, clipboard, fallback) { MarkdownToolbar(view, clipboard, fallback) }
+    val continuous = LocalContinuousSelection.current
+    val focus = LocalFocusManager.current
+    val selectedRange = remember { MarkdownSelectedRange() }
+    var selectionCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val toolbar =
+        remember(view, clipboard, fallback, continuous) {
+            MarkdownToolbar(view, clipboard, fallback, continuous)
+        }
     DisposableEffect(toolbar) { onDispose { toolbar.hide() } }
     CompositionLocalProvider(
+        LocalMarkdownSelectionOwner provides true,
         LocalTextToolbar provides toolbar,
         LocalClipboardManager provides toolbar,
     ) {
-        SelectionContainer(modifier, content = content)
+        SelectionContainer(
+            modifier
+                .onGloballyPositioned { selectionCoordinates = it }
+                .markdownContextActions(
+                    selectedRange,
+                    copy = { text, format ->
+                        clipboard.setText(AnnotatedString(ConversationSelection.copy(text, format)))
+                    },
+                    clearSelection = { focus.clearFocus() },
+                    continuous = continuous,
+                ),
+        ) {
+            BindMarkdownSelectedRange(selectedRange) { selectionCoordinates }
+            content()
+        }
     }
 }
 
@@ -178,11 +211,12 @@ private class MarkdownToolbar(
     private val view: View,
     private val clipboard: ClipboardManager,
     private val fallback: TextToolbar,
+    private val continuous: (() -> Unit)?,
 ) : TextToolbar, ClipboardManager {
     private var action: ActionMode? = null
     private var anchor = Rect.Zero
     private var copy: (() -> Unit)? = null
-    private var format: Boolean? = null
+    private var format: SelectionCopyFormat? = null
     private var fallbackShown = false
 
     override val status: TextToolbarStatus
@@ -197,7 +231,7 @@ private class MarkdownToolbar(
         val useMarkdown = format
         clipboard.setText(
             if (useMarkdown == null) annotatedString
-            else AnnotatedString(MarkdownSelection.copy(annotatedString, useMarkdown)),
+            else AnnotatedString(ConversationSelection.copy(annotatedString, useMarkdown)),
         )
     }
 
@@ -222,6 +256,10 @@ private class MarkdownToolbar(
                             menu
                                 .add(0, 2, 1, "复制 Markdown")
                                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                            menu
+                                .add(0, 3, 2, "复制 JSON")
+                                .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                            if (continuous != null) menu.add(0, 4, 3, "连续选择")
                             return true
                         }
 
@@ -245,8 +283,13 @@ private class MarkdownToolbar(
                             mode: ActionMode,
                             item: MenuItem,
                         ): Boolean {
-                            if (item.itemId !in 1..2) return false
-                            copyAs(item.itemId == 2)
+                            if (item.itemId == 4) {
+                                mode.finish()
+                                continuous?.invoke()
+                                return true
+                            }
+                            if (item.itemId !in 1..3) return false
+                            copyAs(SelectionCopyFormat.entries[item.itemId - 1])
                             mode.finish()
                             return true
                         }
@@ -261,11 +304,17 @@ private class MarkdownToolbar(
         if (action != null) action?.invalidateContentRect()
         else {
             fallbackShown = true
-            fallback.showMenu(rect, { copyAs(false) }, null, null, onSelectAllRequested)
+            fallback.showMenu(
+                rect,
+                { copyAs(SelectionCopyFormat.TEXT) },
+                null,
+                null,
+                onSelectAllRequested,
+            )
         }
     }
 
-    private fun copyAs(markdown: Boolean) {
+    private fun copyAs(markdown: SelectionCopyFormat) {
         format = markdown
         try {
             copy?.invoke()

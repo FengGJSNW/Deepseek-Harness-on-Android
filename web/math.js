@@ -4,12 +4,17 @@ import { uprightSegments } from './upright-symbols.js';
 import { observeLayout, afterFonts } from './page-layout.js';
 const article = document.getElementById('document');
 let frame;
+let measuredHeight = -1;
+const cardSizes = new WeakMap();
 const measure = () => {
   cancelAnimationFrame(frame);
   frame = requestAnimationFrame(() => {
     for (const card of article.querySelectorAll('[data-card-radius]')) {
       const svg = card.querySelector(':scope > .card-backdrop');
       const box = card.getBoundingClientRect();
+      const previous = cardSizes.get(card);
+      if (previous?.width === box.width && previous?.height === box.height) continue;
+      cardSizes.set(card, { width: box.width, height: box.height });
       const path = continuousCardPath(box.width, box.height, Number(card.dataset.cardRadius));
       if (svg) {
         svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
@@ -18,11 +23,17 @@ const measure = () => {
       const clip = card.querySelector(':scope > .table-scroll');
       if (clip) clip.style.clipPath = `path("${path}")`;
     }
-    MathNative.height(Math.ceil(article.getBoundingClientRect().height));
+    const height = Math.ceil(article.getBoundingClientRect().height);
+    if (height !== measuredHeight) {
+      measuredHeight = height;
+      MathNative.height(height);
+    }
   });
 };
 window.renderDocument = ({ html, size, line, family, weight, italic, ligatures }) => {
   // HTML comes from CommonMark's escaping renderer. No user HTML or script is accepted.
+  // A new native document may start with a placeholder height even when its size matches.
+  measuredHeight = -1;
   article.innerHTML = html;
   for (const pre of article.querySelectorAll('pre')) {
     const code = pre.querySelector('code');
@@ -70,7 +81,7 @@ window.renderDocument = ({ html, size, line, family, weight, italic, ligatures }
     area.addEventListener(
       'scroll',
       () => {
-        area.classList.add('scrollbars-active');
+        if (!area.classList.contains('scrollbars-active')) area.classList.add('scrollbars-active');
         clearTimeout(scrollbarTimer);
         scrollbarTimer = setTimeout(() => area.classList.remove('scrollbars-active'), 750);
       },

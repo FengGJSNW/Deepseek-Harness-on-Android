@@ -84,7 +84,7 @@ internal object RuntimeArtifacts {
                         "https://dl-cdn.alpinelinux.org/alpine/${release.branch}/$relative",
                         port,
                     ) as HttpsURLConnection
-                try {
+                withRuntimeConnection(connection) {
                     connection.connectTimeout = 20000
                     connection.readTimeout = 30000
                     connection.instanceFollowRedirects = false
@@ -92,8 +92,6 @@ internal object RuntimeArtifacts {
                         "镜像站返回 ${connection.responseCode}：$relative"
                     }
                     connection.inputStream.use { it.boundedBytes(128 * 1024 * 1024) }
-                } finally {
-                    connection.disconnect()
                 }
             }
         }
@@ -115,7 +113,7 @@ internal object RuntimeArtifacts {
                 RuntimeDownload.transfer(context) { port ->
                     val connection =
                         RuntimeDownload.connection(spec.url, port) as HttpsURLConnection
-                    try {
+                    withRuntimeConnection(connection) {
                         connection.connectTimeout = 20000
                         connection.readTimeout = 30000
                         connection.instanceFollowRedirects = false
@@ -123,15 +121,13 @@ internal object RuntimeArtifacts {
                             "镜像下载失败：${connection.responseCode}"
                         }
                         connection.inputStream.use { copyVerified(file, spec, it) }
-                    } finally {
-                        connection.disconnect()
                     }
                 }
             }
         }
     }
 
-    private suspend fun copyVerified(file: File, spec: Artifact, input: java.io.InputStream) {
+    internal suspend fun copyVerified(file: File, spec: Artifact, input: java.io.InputStream) {
         val atomic = AtomicFile(file)
         val output = atomic.startWrite()
         try {
@@ -148,6 +144,7 @@ internal object RuntimeArtifacts {
             check(count == spec.bytes) { "Runtime image copy incomplete" }
             output.flush()
             check(hash(atomic.newFile()) == spec.sha256) { "Runtime image SHA-256 mismatch" }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             atomic.finishWrite(output)
         } catch (error: Throwable) {
             atomic.failWrite(output)
@@ -158,11 +155,12 @@ internal object RuntimeArtifacts {
     // AtomicFile's new-file path is stable on supported Android versions; hash bytes before commit.
     private fun AtomicFile.newFile() = File(baseFile.path + ".new")
 
-    private fun hash(file: File): String {
+    private suspend fun hash(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val b = ByteArray(65536)
             while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val n = input.read(b)
                 if (n < 0) break
                 digest.update(b, 0, n)

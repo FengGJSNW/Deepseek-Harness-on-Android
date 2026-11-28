@@ -18,12 +18,23 @@ data class ChatEntry(
     val taskId: String = "",
 )
 
+internal fun failedWorkProgress(taskId: String, messages: List<ChatEntry>): String {
+    val files =
+        messages
+            .filter { it.taskId == taskId && it.type == "file" }
+            .flatMap { it.files }
+            .distinct()
+            .size
+    return if (files == 0) "执行失败" else "任务中断，已发布的 $files 个文件可在本会话打开"
+}
+
 class Conversation(val id: String = UUID.randomUUID().toString(), title: String = "新对话") {
     var workMode by mutableStateOf(WorkMode.EXECUTE)
     internal var workPlan by mutableStateOf(WorkPlan())
     internal var usage by mutableStateOf(ConversationUsage())
     var projectId by mutableStateOf("")
     var updatedAt by mutableLongStateOf(System.currentTimeMillis())
+    internal var drawerPosition by mutableIntStateOf(-1)
     private var titleValue by mutableStateOf(title)
     internal var titleRevision = 0L
         private set
@@ -38,9 +49,12 @@ class Conversation(val id: String = UUID.randomUUID().toString(), title: String 
 
     var draft by mutableStateOf("")
     var model by mutableStateOf("deepseek-flash")
+    var modelConnection by mutableStateOf("")
     var effort by mutableStateOf("low")
+    internal var speed by mutableStateOf(ApiSpeed.STANDARD.id)
     var childModel by mutableStateOf("deepseek-flash")
     var childEffort by mutableStateOf("low")
+    internal var childSpeed by mutableStateOf(ApiSpeed.STANDARD.id)
     var access by mutableStateOf("ask")
     var phoneTools by mutableStateOf(true)
     var fileTools by mutableStateOf(true)
@@ -79,7 +93,15 @@ class PhoneTask(
     val sandboxOnly: Boolean = false,
     val workMode: WorkMode = WorkMode.EXECUTE,
     val sandboxIds: Set<String>? = null,
+    val browserFetch: Boolean = true,
 ) {
+    // Only metadata is frozen at Send. The native store rechecks the key and capability at use.
+    internal var modelConnection = ""
+    internal val workers = mutableMapOf<String, ConnectedModel>()
+    internal var apiKeys: List<CredentialInfo>? = null
+    internal var speed = ApiSpeed.STANDARD
+    internal var childSpeed = ApiSpeed.STANDARD
+
     fun acceptsSandbox(id: String): Boolean =
         id.isNotBlank() && (sandboxIds?.contains(id) ?: (!sandboxOnly || id == sandboxId))
 
@@ -88,12 +110,26 @@ class PhoneTask(
 
     internal var workPlan by mutableStateOf(WorkPlan())
     internal val verifications = mutableStateListOf<VerificationRecord>()
-    var status by mutableStateOf("queued")
+    internal var startedAt by mutableLongStateOf(0L)
+    internal var finishedAt by mutableLongStateOf(0L)
+    private var statusValue by mutableStateOf("queued")
+    var status: String
+        get() = statusValue
+        set(value) {
+            if (value == statusValue) return
+            val now = System.currentTimeMillis()
+            if (value == "running" && startedAt == 0L) startedAt = now
+            if (startedAt > 0 && value in setOf("done", "failed", "cancelled", "interrupted"))
+                finishedAt = now.coerceAtLeast(startedAt)
+            statusValue = value
+        }
+
     var progress by mutableStateOf("等待执行")
     internal var avatarPhase by mutableStateOf(AvatarPhase.THINKING)
     var question by mutableStateOf("")
     var approval by mutableStateOf(false)
     var terminalApproval by mutableStateOf(false)
+    var terminalSimilarAllowed by mutableStateOf(false)
     var tokens by mutableStateOf(0)
     val steps = mutableStateListOf<String>()
 
@@ -104,10 +140,12 @@ class PhoneTask(
             .put("text", text)
             .put("images", JSONArray(images))
             .put("model", model)
+            .put("modelConnection", modelConnection)
             .put("effort", effort)
             .put("childModel", childModel)
             .put("childEffort", childEffort)
             .put("browserProvider", browserProvider)
+            .put("browserFetch", browserFetch)
             .put("creatorMode", creatorMode)
             .put("sandboxId", sandboxId)
             .put("sandboxOnly", sandboxOnly)
@@ -124,6 +162,8 @@ class PhoneTask(
             .put("projectId", projectId)
             .put("files", JSONArray(files))
             .put("status", status)
+            .put("startedAt", startedAt)
+            .put("finishedAt", finishedAt)
             .put("progress", progress)
             .put("tokens", tokens)
             .put("steps", JSONArray(steps))
@@ -147,10 +187,20 @@ object AssistantState {
     var theme by mutableStateOf("official")
     var appMode by mutableStateOf("work")
     val credentials = mutableStateListOf<CredentialInfo>()
+    internal var policy by mutableStateOf(ConnectionPolicy())
+    internal val chatRows
+        get() = policy.options(Operation.CHAT).filter { it.visible }
+
+    internal val availableModels
+        get() = policy.models.filter { it.allows(Operation.CHAT) }.map { it.model }
+
+    internal val visibleModels
+        get() = chatRows.map { it.model }
+
     var balance by mutableStateOf("未查询")
     var balanceUpdatedAt by mutableLongStateOf(0L)
     var balanceRefreshing by mutableStateOf(false)
-    var totalTokens by mutableStateOf(0)
+    var totalTokens by mutableLongStateOf(0L)
     val sessions = mutableStateListOf<Conversation>()
     val tasks = mutableStateListOf<PhoneTask>()
     val projects = mutableStateListOf<WorkProject>()
@@ -194,8 +244,11 @@ object AssistantState {
     fun initialize(ctx: Context) {
         awaitPersistence()
         context = ctx.applicationContext
+        SettingsPreferences.load(ctx)
         ExperienceSettings.initialize(ctx)
         TeamState.load(ctx)
+        credentials.clear()
+        policy = ConnectionPolicy()
         balance = "未查询"
         balanceUpdatedAt = 0L
         balanceRefreshing = false
@@ -215,7 +268,7 @@ object AssistantState {
                 petSoundEnabled = root.optBoolean("petSound", true)
                 theme = root.optString("theme", "official")
                 appMode = root.optString("appMode", "work")
-                totalTokens = root.optInt("tokens")
+                totalTokens = root.optLong("tokens")
                 val ps = root.optJSONArray("projects") ?: JSONArray()
                 for (i in 0 until ps.length()) {
                     val p = ps.getJSONObject(i)
@@ -237,16 +290,25 @@ object AssistantState {
                             .orEmpty()
                     c.titleGenerationAttempted = v.optBoolean("titleGenerationAttempted", true)
                     c.updatedAt = v.optLong("updatedAt", System.currentTimeMillis())
+                    c.drawerPosition = v.optInt("drawerPosition", -1)
                     c.workMode = WorkMode.from(v.optString("workMode"))
                     c.workPlan =
                         runCatching { WorkPlan.parse(v.optJSONObject("workPlan")) }
                             .getOrDefault(WorkPlan())
                     c.usage = ConversationUsage.from(v.optJSONObject("usage"))
                     c.draft = v.optString("draft")
+                    c.modelConnection = v.optString("modelConnection")
                     c.model = v.optString("model", "deepseek-flash")
-                    c.effort = normalizeEffort(v.optString("effort", "low"))
+                    c.effort = v.optString("effort", "low")
+                    c.speed = ApiSpeed.saved(v.optString("speed")).id
                     c.childModel = v.optString("childModel", "deepseek-flash")
-                    c.childEffort = normalizeEffort(v.optString("childEffort", "low"), child = true)
+                    c.childEffort =
+                        normalizeEffort(
+                            v.optString("childEffort", "low"),
+                            child = true,
+                            model = c.childModel,
+                        )
+                    c.childSpeed = ApiSpeed.saved(v.optString("childSpeed")).id
                     c.access = v.optString("access", "ask")
                     if (c.access == "read") c.access = "none"
                     c.phoneTools = v.optBoolean("phone", true)
@@ -291,7 +353,7 @@ object AssistantState {
                             v.getString("text"),
                             strings(v.optJSONArray("images")),
                             v.getString("model"),
-                            normalizeEffort(v.getString("effort")),
+                            v.getString("effort"),
                             v.getString("access"),
                             v.optBoolean("phoneTools"),
                             v.optBoolean("fileTools"),
@@ -301,7 +363,11 @@ object AssistantState {
                             v.optString("projectId"),
                             strings(v.optJSONArray("files")),
                             v.optString("childModel", "deepseek-flash"),
-                            normalizeEffort(v.optString("childEffort", "low"), child = true),
+                            normalizeEffort(
+                                v.optString("childEffort", "low"),
+                                child = true,
+                                model = v.optString("childModel", ApiModels.FLASH),
+                            ),
                             BrowserProvider.parse(v.optString("browserProvider")).key,
                             v.optBoolean("creatorMode"),
                             v.optString("sandboxId"),
@@ -310,6 +376,7 @@ object AssistantState {
                             if (v.has("sandboxIds")) strings(v.optJSONArray("sandboxIds")).toSet()
                             else null,
                         )
+                    t.modelConnection = v.optString("modelConnection")
                     t.workPlan =
                         runCatching { WorkPlan.parse(v.optJSONObject("workPlan")) }
                             .getOrDefault(WorkPlan())
@@ -322,6 +389,9 @@ object AssistantState {
                         t.status = "interrupted"
                         t.progress = "进程已结束，任务未自动重试"
                     } else t.progress = v.optString("progress")
+                    // Loading must not invent a start/end time or count downtime as execution.
+                    t.startedAt = v.optLong("startedAt").coerceAtLeast(0L)
+                    t.finishedAt = v.optLong("finishedAt").coerceAtLeast(0L)
                     t.tokens = v.optInt("tokens")
                     t.steps.addAll(strings(v.optJSONArray("steps")))
                     tasks.add(t)
@@ -345,6 +415,9 @@ object AssistantState {
             sessions.clear()
             tasks.clear()
         }
+        if (SettingsPreferences.lastMode in setOf("work", "chat"))
+            appMode = SettingsPreferences.lastMode
+        if (SettingsPreferences.start in setOf("work", "chat")) appMode = SettingsPreferences.start
         if (sessions.isEmpty()) {
             val c = Conversation()
             val old = File(ctx.filesDir, "session.jsonl")
@@ -367,8 +440,16 @@ object AssistantState {
     fun strings(array: JSONArray?) =
         if (array == null) emptyList() else (0 until array.length()).map { array.getString(it) }
 
+    fun switchMode(mode: String) {
+        require(mode in setOf("work", "chat"))
+        appMode = mode
+        // Navigation must not serialize every conversation on the UI thread.
+        SettingsPreferences.rememberMode(mode)
+    }
+
     fun persist() {
         val ctx = context ?: return
+        SettingsPreferences.rememberMode(appMode)
         val root =
             JSONObject()
                 .put("selected", selectedId)
@@ -400,12 +481,16 @@ object AssistantState {
                         .put("titleGenerationAttempted", c.titleGenerationAttempted)
                         .put("projectId", c.projectId)
                         .put("updatedAt", c.updatedAt)
+                        .put("drawerPosition", c.drawerPosition)
                         .put("draft", c.draft)
                         .put("model", c.model)
+                        .put("modelConnection", c.modelConnection)
                         .put("workMode", c.workMode.key)
                         .put("workPlan", c.workPlan.json())
                         .put("usage", c.usage.json())
                         .put("effort", c.effort)
+                        .put("speed", c.speed)
+                        .put("childSpeed", c.childSpeed)
                         .put("childModel", c.childModel)
                         .put("childEffort", c.childEffort)
                         .put("access", c.access)
@@ -469,6 +554,15 @@ object AssistantState {
 
     fun addSession(projectId: String = ""): Conversation {
         val c = Conversation()
+        (sessions
+                .find { it.id == selectedId }
+                ?.let { policy.main(it.model, it.modelConnection) }
+                ?.takeIf { it.visible } ?: policy.firstChat())
+            ?.let {
+                c.modelConnection = it.connection.id
+                c.model = it.model.id
+                c.effort = it.model.normalizeEffort("low")
+            }
         c.projectId = projectId.takeIf { id -> projects.any { it.id == id } }.orEmpty()
         c.sandboxId = projects.firstOrNull { it.id == c.projectId }?.defaultSandboxId.orEmpty()
         c.sandboxEnabled = c.sandboxId.isNotBlank()
@@ -488,16 +582,48 @@ object AssistantState {
     }
 
     fun moveSession(id: String, projectId: String) {
+        changeSessionProject(sessions.first { it.id == id }, projectId)
+        persist()
+    }
+
+    private fun changeSessionProject(session: Conversation, projectId: String) {
         require(projectId.isEmpty() || projects.any { it.id == projectId }) { "项目不存在" }
+        if (session.projectId == projectId) return
         check(
             tasks.none {
-                it.sessionId == id && it.status in setOf("queued", "running", "waiting", "stopping")
+                it.sessionId == session.id &&
+                    it.status in setOf("queued", "running", "waiting", "stopping")
             },
         ) {
             "请先结束此会话的任务"
         }
-        sessions.first { it.id == id }.projectId = projectId
+        session.projectId = projectId
+        session.drawerPosition = -1
+    }
+
+    internal fun dropSession(id: String, target: DrawerLanding): Boolean {
+        val session = sessions.firstOrNull { it.id == id } ?: return false
+        val key = target.key
+        val neighbor =
+            when (key) {
+                is DrawerItem.Chat -> sessions.firstOrNull { it.id == key.id } ?: return false
+                is DrawerItem.Group -> null
+            }
+        if (neighbor === session) return false
+        val projectId = neighbor?.projectId ?: key.id
+        val currentOrder = sessions.filter { it.projectId == projectId }.inDrawerOrder()
+        val newOrder = currentOrder.toMutableList()
+        newOrder.remove(session)
+        val index =
+            if (neighbor == null) 0 else newOrder.indexOf(neighbor) + if (target.after) 1 else 0
+        newOrder.add(index, session)
+        if (currentOrder == newOrder) return false
+
+        changeSessionProject(session, projectId)
+        newOrder.forEachIndexed { position, row -> row.drawerPosition = position }
+        projects.firstOrNull { it.id == projectId }?.collapsed = false
         persist()
+        return true
     }
 
     fun removeProject(id: String) {
@@ -508,7 +634,12 @@ object AssistantState {
         ) {
             "请先结束项目中运行的任务"
         }
-        sessions.filter { it.projectId == id }.forEach { it.projectId = "" }
+        sessions
+            .filter { it.projectId == id }
+            .forEach {
+                it.projectId = ""
+                it.drawerPosition = -1
+            }
         projects.removeAll { it.id == id }
         // Keep the Markdown file as an inactive local archive; never discard project knowledge
         // silently.

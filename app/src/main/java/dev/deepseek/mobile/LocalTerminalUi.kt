@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -11,16 +12,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import dev.deepseek.mobile.harness.*
 import dev.deepseek.mobile.runtime.RuntimeTerminal
+import dev.deepseek.mobile.runtime.SandboxManager
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
@@ -35,10 +36,8 @@ internal fun LocalTerminalPane(
     conversation: Conversation,
     sandboxId: String = LocalTerminalState.sandboxId,
 ) {
-    val dark = sandboxId.isNotBlank()
-    val background = if (dark) Color.Black else Color(0xFFFAFAF9)
-    val foreground = if (dark) Color(0xFFE4E7EB) else WhaleInk
-    val muted = if (dark) Color(0xFF9CA7B2) else WhaleMuted
+    val foreground = Color(0xFFF5F5F5)
+    val muted = Color(0xFFB0B0B0)
     val id = conversation.id
     val context = LocalContext.current
     val harness = remember(context) { HarnessCoordinator.get(context) }
@@ -70,19 +69,17 @@ internal fun LocalTerminalPane(
     var error by remember { mutableStateOf("") }
     var closing by remember { mutableStateOf(false) }
     var processExited by remember { mutableStateOf<Int?>(null) }
-    val pending = remember { java.io.ByteArrayOutputStream() }
-    val fontScale = LocalDensity.current.fontScale
-    fun write(bytes: ByteArray) {
-        if (!ready) {
-            if (pending.size() < 131072) pending.write(bytes)
-            return
-        }
-        val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        view?.evaluateJavascript("window.consoleOutput(${JSONObject.quote(encoded)})", null)
-    }
+    var receivedOutput by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(id, sandboxId, attempt) {
-        android.util.Log.d("DSHA-Console", "Opening local terminal")
+    val fontScale = LocalDensity.current.fontScale
+    LaunchedEffect(view, ready, attempt) {
+        if (view != null && !ready) {
+            delay(15000)
+            if (error.isBlank()) error = "终端显示组件加载超时"
+        }
+    }
+    LaunchedEffect(id, sandboxId, ready, attempt) {
+        if (!ready) return@LaunchedEffect
         try {
             val permission =
                 harness.permissions.evaluate(
@@ -96,23 +93,33 @@ internal fun LocalTerminalPane(
                     task,
                     sandboxId = sandboxId,
                     onData = { _, bytes ->
-                        scope.launch(Dispatchers.Main.immediate) { write(bytes) }
+                        scope.launch(Dispatchers.Main.immediate) {
+                            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                            view?.evaluateJavascript(
+                                "window.consoleOutput(${JSONObject.quote(encoded)})",
+                                null,
+                            )
+                            if (bytes.isNotEmpty()) receivedOutput = true
+                        }
                     },
                     onExit = { _, code ->
                         scope.launch(Dispatchers.Main.immediate) { processExited = code }
                     },
                 )
             terminal?.let { it.vm.resize(it.id, rows, cols) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            error = "连接 Sandbox Shell 超时"
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             android.util.Log.e("DSHA-Console", "Local terminal initialization failed", e)
-            error = e.message.orEmpty()
+            error = e.message ?: e.javaClass.simpleName
         }
     }
     fun sendInput(text: String) {
         val target = terminal ?: return
-        if (processExited != null) return
+        if (processExited != null || closing) return
         val bytes = text.toByteArray(Charsets.UTF_8)
         for (offset in bytes.indices step 8192) target.vm.input(
             target.id,
@@ -147,194 +154,193 @@ internal fun LocalTerminalPane(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message.orEmpty()
+                error = e.message ?: e.javaClass.simpleName
                 closing = false
             }
         }
     }
-    Column(
-        Modifier.fillMaxSize().background(background).testTag("local-terminal"),
+    var fullscreen by remember { mutableStateOf(false) }
+    val active =
+        WorkspaceState.visible &&
+            WorkspaceState.selected == WorkspaceTab.Terminal &&
+            WorkspaceState.sessionId == id
+    BackHandler(fullscreen && active) { fullscreen = false }
+    LaunchedEffect(active, processExited, error) {
+        if (!active || processExited != null || error.isNotEmpty()) fullscreen = false
+    }
+    DisposableEffect(fullscreen, active) {
+        val window = MainActivity.current?.window
+        val statusBars = android.view.WindowInsets.Type.statusBars()
+        val hide =
+            fullscreen &&
+                active &&
+                window?.decorView?.rootWindowInsets?.isVisible(statusBars) == true
+        if (hide) window?.insetsController?.hide(statusBars)
+        onDispose { if (hide) window?.insetsController?.show(statusBars) }
+    }
+    val systemFont = FontSettings.preset == FontPreset.SYSTEM
+    LaunchedEffect(
+        view,
+        ready,
+        terminal,
+        processExited,
+        closing,
+        fontScale,
+        systemFont,
+        fullscreen,
     ) {
-        Row(
-            Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DshaIconButton("保存并关闭终端", ::close, size = 42.dp) {
-                Icon(AppIcons.ArrowBack, null, Modifier.size(19.dp), tint = foreground)
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (sandboxId.isBlank()) "本地终端" else "Sandbox · root",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = foreground,
-                )
-                Text(
-                    (if (sandboxId.isBlank()) conversation.title
-                    else
-                        dev.deepseek.mobile.runtime.SandboxManager.get(context)
-                            .get(sandboxId)
-                            ?.name
-                            .orEmpty()) + " · /workspace",
-                    fontSize = 10.sp,
-                    color = muted,
-                    maxLines = 1,
-                )
-            }
-            DshaTextButton(
-                onClick = { sendInput("\u0003") },
-                enabled = terminal != null && processExited == null,
-            ) {
-                Text("Ctrl+C", fontSize = 11.sp)
-            }
-        }
-        processExited?.let { code ->
-            Text(
-                "进程已退出 · $code",
-                Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    .testTag("terminal-process-exit"),
-                fontSize = 12.sp,
-                color = muted,
-            )
-        }
-        if (error.isNotBlank()) {
-            Text(error, Modifier.padding(16.dp), color = Color(0xFFB55950), fontSize = 12.sp)
-            if (terminal == null)
-                DshaTextButton(
-                    onClick = {
-                        error = ""
-                        attempt++
-                    },
-                ) {
-                    Text("重试")
-                }
-        }
-        if ((terminal == null && error.isBlank()) || closing) {
-            Row(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.5.dp)
-                Text(
-                    if (closing) "保存工作区与环境…" else info[domain.key]?.detail ?: "准备终端…",
-                    Modifier.padding(start = 10.dp),
-                    fontSize = 12.sp,
-                    color = muted,
-                )
-            }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            AndroidView(
-                factory = { c ->
-                    WebView(c).apply {
-                        setBackgroundColor(
-                            if (dark) android.graphics.Color.BLACK else 0xFFFAFAF9.toInt(),
-                        )
-                        settings.javaScriptEnabled = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.domStorageEnabled = false
-                        settings.javaScriptCanOpenWindowsAutomatically = false
-                        settings.setSupportMultipleWindows(false)
-                        isSaveEnabled = false
-                        webViewClient =
-                            LocalDocumentClient(
-                                c,
-                                "console",
-                                setOf("console.html", "console.js", "console.css", "xterm.css"),
-                                setOf("jetbrains_mono.ttf", "noto_sans_sc.ttf"),
-                            )
-                        addJavascriptInterface(
-                            object {
-                                @JavascriptInterface
-                                fun ready() {
-                                    scope.launch(Dispatchers.Main.immediate) {
-                                        ready = true
-                                        write(pending.toByteArray())
-                                        pending.reset()
-                                    }
-                                }
-
-                                @JavascriptInterface
-                                fun input(text: String) {
-                                    if (text.length <= 65536)
-                                        scope.launch(Dispatchers.Main.immediate) { sendInput(text) }
-                                }
-
-                                @JavascriptInterface
-                                fun resize(height: Int, width: Int) {
-                                    scope.launch(Dispatchers.Main.immediate) {
-                                        if (
-                                            height in 4..200 &&
-                                                width in 10..300 &&
-                                                (rows != height || cols != width)
-                                        ) {
-                                            rows = height
-                                            cols = width
-                                            terminal?.let { it.vm.resize(it.id, rows, cols) }
-                                        }
-                                    }
-                                }
-                            },
-                            "ConsoleNative",
-                        )
-                        view = this
-                        loadUrl(
-                            "https://document.dsha.invalid/assets/console.html" +
-                                if (dark) "#sandbox" else "",
-                        )
-                    }
-                },
-                update = { web ->
-                    if (ready)
-                        web.evaluateJavascript(
-                            "window.consoleConfigure(${JSONObject().put("size", 12.5f * fontScale).put("system", FontSettings.preset == FontPreset.SYSTEM)})",
-                            null,
-                        )
-                },
-                modifier = Modifier.fillMaxSize().testTag("terminal-emulator"),
-                onRelease = {
-                    it.removeJavascriptInterface("ConsoleNative")
-                    it.destroy()
-                    view = null
-                },
-            )
-            HeaderFade(Modifier.fillMaxWidth().height(20.dp), color = background)
-        }
-        Row(
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            listOf("Esc" to "\u001b", "Tab" to "\t", "Ctrl+D" to "\u0004").forEach { (label, value)
-                ->
-                DshaTextButton(
-                    onClick = { sendInput(value) },
-                    enabled = terminal != null && processExited == null,
-                ) {
-                    Text(label, fontSize = 11.sp)
-                }
-            }
-            listOf(0f to "\u001b[A", 180f to "\u001b[B", 270f to "\u001b[D", 90f to "\u001b[C")
-                .forEach { (rotation, value) ->
-                    DshaIconButton(
-                        "方向键",
-                        onClick = { sendInput(value) },
-                        enabled = terminal != null && processExited == null,
-                        size = 40.dp,
-                    ) {
-                        Icon(
-                            AppIcons.ArrowUpward,
-                            "方向键",
-                            Modifier.size(16.dp).graphicsLayer { rotationZ = rotation },
-                            tint = foreground,
-                        )
-                    }
-                }
+        if (ready) {
+            val options =
+                JSONObject()
+                    .put("size", 13f * fontScale)
+                    .put("system", systemFont)
+                    .put("connected", terminal != null && processExited == null && !closing)
+                    .put("fullscreen", fullscreen)
+            view?.evaluateJavascript("window.consoleConfigure($options)", null)
         }
     }
-    DisposableEffect(id) {
+    Column(Modifier.fillMaxSize().background(Color.Black).testTag("local-terminal")) {
+        Row(
+            Modifier.fillMaxWidth().height(40.dp).padding(end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DshaIconButton("保存并关闭终端", ::close, size = 40.dp) {
+                Icon(AppIcons.ArrowBack, null, Modifier.size(17.dp), tint = foreground)
+            }
+            val name =
+                remember(context, sandboxId) { SandboxManager.get(context).get(sandboxId)?.name }
+            Text(
+                name ?: "Sandbox",
+                Modifier.weight(1f),
+                fontSize = 13.sp,
+                color = muted,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            DshaIconButton(
+                "全屏终端",
+                { fullscreen = true },
+                enabled = ready && terminal != null && processExited == null,
+                size = 40.dp,
+            ) {
+                Icon(AppIcons.Fullscreen, null, Modifier.size(19.dp), tint = foreground)
+            }
+        }
+        val status =
+            when {
+                error.isNotBlank() -> error
+                closing -> "正在保存工作区与环境…"
+                processExited != null -> "进程已退出 · $processExited"
+                !ready -> "正在加载终端…"
+                terminal == null -> info[domain.key]?.detail ?: "正在连接 Sandbox…"
+                !receivedOutput -> "Shell 已连接，正在等待提示符…"
+                else -> null
+            }
+        if (status != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    status,
+                    Modifier.weight(1f).padding(vertical = 4.dp).testTag("terminal-status"),
+                    color = if (error.isBlank()) muted else Color(0xFFFFB9AD),
+                    fontSize = 12.sp,
+                )
+                if (terminal == null && error.isNotBlank() && !closing)
+                    DshaTextButton(
+                        onClick = {
+                            error = ""
+                            attempt++
+                            if (!ready) view?.reload()
+                        },
+                    ) {
+                        DshaButtonLabel("重试", color = foreground)
+                    }
+            }
+        }
+        TerminalViewport(
+            active = active,
+            fullscreen = fullscreen,
+            factory = {
+                val c = context
+                WebView(c).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    settings.javaScriptEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.domStorageEnabled = false
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.setSupportMultipleWindows(false)
+                    isSaveEnabled = false
+                    webViewClient =
+                        LocalDocumentClient(
+                            c,
+                            "console",
+                            setOf("console.html", "console.js", "console.css", "xterm.css"),
+                            setOf("jetbrains_mono.ttf", "noto_sans_sc.ttf"),
+                        )
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun ready() {
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    if (!ready) {
+                                        error = ""
+                                        ready = true
+                                    }
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun restoreSize() {
+                                scope.launch(Dispatchers.Main.immediate) { fullscreen = false }
+                            }
+
+                            @JavascriptInterface
+                            fun failed(message: String) {
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    error = "终端显示组件加载失败 · ${message.take(180)}"
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun input(text: String) {
+                                if (text.length <= 65536)
+                                    scope.launch(Dispatchers.Main.immediate) { sendInput(text) }
+                            }
+
+                            @JavascriptInterface
+                            fun resize(height: Int, width: Int) {
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    if (
+                                        height in 4..200 &&
+                                            width in 10..300 &&
+                                            (rows != height || cols != width)
+                                    ) {
+                                        rows = height
+                                        cols = width
+                                        terminal?.let { it.vm.resize(it.id, rows, cols) }
+                                    }
+                                }
+                            }
+                        },
+                        "ConsoleNative",
+                    )
+                    view = this
+                    loadUrl("https://document.dsha.invalid/assets/console.html#sandbox")
+                }
+            },
+            modifier = Modifier.fillMaxWidth().weight(1f).testTag("terminal-emulator"),
+            release = {
+                it.removeJavascriptInterface("ConsoleNative")
+                it.destroy()
+                view = null
+            },
+        )
+    }
+    DisposableEffect(id, sandboxId) {
         onDispose {
             if (!closing)
                 terminal?.let { active ->

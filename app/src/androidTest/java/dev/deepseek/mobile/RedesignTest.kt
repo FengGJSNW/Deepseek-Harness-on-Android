@@ -73,6 +73,7 @@ class RedesignTest {
             WhaleCompanion.settle()
         }
         ui.onNodeWithText("今天，想做点什么？").assertIsDisplayed()
+        ui.revealComposerTool("toolbar-Paperclip")
         ui.onNodeWithTag("toolbar-Paperclip", true).assertWidthIsEqualTo(22.dp)
         ui.onNodeWithTag("toolbar-Access", true).assertWidthIsEqualTo(22.dp)
         ui.onNodeWithTag("toolbar-Terminal", true).assertWidthIsEqualTo(22.dp)

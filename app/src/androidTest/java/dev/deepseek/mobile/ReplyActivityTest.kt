@@ -66,54 +66,54 @@ class ReplyActivityTest {
     }
 
     @Test
-    fun thinkingAndToolRowsShareTheSameFramedCardWhileRunningAndWhenComplete() {
+    fun oneThinkingEntryAndOneExecutionSummarySurviveInterleavedChunks() {
         val complete = mutableStateOf(false)
         val entries =
             listOf(
-                ChatEntry("stream_reasoning", "我先检查项目结构。"),
+                ChatEntry("reasoning", "我先检查项目结构。"),
                 ChatEntry("tool", """{"name":"workspace_list","status":"done"}"""),
-                ChatEntry("tool", """{"name":"workspace_read","status":"done"}"""),
-                ChatEntry("reasoning", "文件已读取，可以整理结果。"),
+                ChatEntry("assistant", "已找到文件。"),
+                ChatEntry(
+                    "tool",
+                    """{"name":"workspace_read","status":"failed","result":"无法读取"}""",
+                ),
+                ChatEntry("stream_reasoning", "文件已读取，可以整理结果。"),
                 ChatEntry("assistant", "最终回复正文。"),
             )
         render { AgentTimeline(entries, showHeader = false, completed = complete.value) }
-        val card = ui.onNodeWithTag("agent-activity-card")
-        card.assertIsDisplayed()
-        val bounds = card.fetchSemanticsNode().boundsInRoot
-        listOf("思考中", "2 项执行", "思考过程").forEach { label ->
-            val row = ui.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
-            assertTrue(
-                "$label belongs inside the shared frame",
-                row.top >= bounds.top && row.bottom <= bounds.bottom,
+        ui.onAllNodesWithTag("thinking-toggle").assertCountEquals(1)
+        ui.onAllNodesWithTag("tool-group-toggle").assertCountEquals(1)
+        ui.onNodeWithTag("work-details-card").assertDoesNotExist()
+        val summary = ui.onNodeWithTag("agent-activity-summary").fetchSemanticsNode().boundsInRoot
+        assertTrue(summary.height <= with(ui.density) { 80.dp.toPx() })
+        ui.onNodeWithText("已找到文件。").assertIsDisplayed()
+        ui.onNodeWithText("最终回复正文。").assertIsDisplayed()
+        TestSnapshots.capture(ui, "0901-activity-collapsed")
+        ui.onNodeWithTag("thinking-toggle").performClick()
+        ui.onNodeWithText("我先检查项目结构。\n\n文件已读取，可以整理结果。").assertIsDisplayed()
+        ui.onNodeWithTag("tool-group-toggle").performClick()
+        ui.onNodeWithTag("tool-row-1").assertIsDisplayed().performClick()
+        ui.onNodeWithText("无法读取").assertIsDisplayed()
+        TestSnapshots.capture(ui, "0901-activity-expanded")
+        ui.runOnUiThread { complete.value = true }
+        ui.onAllNodesWithTag("thinking-toggle").assertCountEquals(1)
+        ui.onAllNodesWithTag("tool-group-toggle").assertCountEquals(1)
+        ui.onNodeWithText("已思考").assertExists()
+    }
+
+    @Test
+    fun aModelWithoutReasoningHasNoInventedThinkingRow() {
+        render {
+            AgentTimeline(
+                listOf(
+                    ChatEntry("tool", """{"name":"workspace_list","status":"done"}"""),
+                    ChatEntry("assistant", "完成。"),
+                ),
+                completed = true,
             )
         }
-        val pixels = card.captureToImage().toPixelMap()
-        val margin = with(ui.density) { 13.dp.roundToPx() }
-        assertTrue("The outer corner is rounded", pixels[0, 0].near(Color.White))
-        assertTrue(
-            "Activity has the tool card background",
-            pixels[pixels.width / 2, margin].near(Color(0xFFFAFAFA)),
-        )
-        val separators =
-            (margin until pixels.height - margin).count { y ->
-                (margin until pixels.width - margin).all { x ->
-                    pixels[x, y].near(ReadingStyle.workLine)
-                }
-            }
-        assertTrue("Both horizontal row separators are visible: $separators", separators >= 2)
-        ui.onNodeWithText("思考中").performClick()
-        ui.onNodeWithText("2 项执行").performClick()
-        ui.onNodeWithText("我先检查项目结构。").assertIsDisplayed()
-        ui.onNodeWithTag("tool-row-1").assertIsDisplayed()
-        TestSnapshots.capture(ui, "v0812-running-activity")
-        ui.runOnUiThread { complete.value = true }
-        ui.onNodeWithTag("work-details-card").assertIsDisplayed()
-        ui.onNodeWithTag("agent-activity-card").assertDoesNotExist()
-        ui.onNodeWithText("最终回复正文。").assertIsDisplayed()
-        ui.onNodeWithTag("work-details-toggle").performClick()
-        val details = ui.onNodeWithTag("work-details-card").fetchSemanticsNode().boundsInRoot
-        val finalReply = ui.onNodeWithText("最终回复正文。").fetchSemanticsNode().boundsInRoot
-        assertTrue("The final reply stays below the work card", finalReply.top >= details.bottom)
-        TestSnapshots.capture(ui, "v0812-work-details")
+        ui.onNodeWithTag("thinking-toggle").assertDoesNotExist()
+        ui.onNodeWithTag("tool-group-toggle").assertIsDisplayed()
+        ui.onNodeWithText("完成。").assertIsDisplayed()
     }
 }

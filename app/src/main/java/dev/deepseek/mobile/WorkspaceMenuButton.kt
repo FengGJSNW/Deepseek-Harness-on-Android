@@ -47,7 +47,7 @@ internal fun ConversationNavigationButton(
             tracking.cancel()
         },
         placement = MenuPlacement.Below,
-        width = 272.dp,
+        width = menuWidthForText(180.dp),
         toggleAnchor = true,
         bare = false,
         tag = "workspace-quick-menu",
@@ -89,11 +89,11 @@ internal fun ConversationNavigationButton(
             color = WhaleMuted,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         )
-        GlassMenuDivider()
-        PressMenuRow(tracking, "flclash", AppIcons.Globe, "FlClash") {
-            pick { dev.deepseek.mobile.proxy.FlClashRuntime.get(context).open() }
+        GlassMenuGap()
+        PressMenuRow(tracking, "flclash", AppIcons.Globe, "Clash") {
+            pick { navigate("flclash") }
         }
-        PressMenuRow(tracking, "sandbox", AppIcons.TerminalBox, "Sandbox") {
+        PressMenuRow(tracking, "sandbox", AppIcons.TerminalBox, "沙箱") {
             pick { navigate("sandbox") }
         }
         if (AssistantState.appMode == "work") {
@@ -103,7 +103,7 @@ internal fun ConversationNavigationButton(
                 color = WhaleMuted,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
-            GlassMenuDivider()
+            GlassMenuGap()
             PressMenuRow(tracking, "rename-chat", AppIcons.Edit, "修改会话标题") {
                 pick { dialog = "chat" }
             }
@@ -123,12 +123,7 @@ internal fun ConversationNavigationButton(
         "chat" -> {
             var title by remember(conversation.id) { mutableStateOf(conversation.title) }
             WhaleSheet("修改会话标题", close = { dialog = "" }) {
-                OutlinedTextField(
-                    title,
-                    { title = it.take(100) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                DshaInputField("会话名称", title, { title = it.take(100) })
                 DshaButton(
                     onClick = {
                         conversation.title = title.trim()
@@ -137,7 +132,7 @@ internal fun ConversationNavigationButton(
                     },
                     enabled = title.isNotBlank(),
                 ) {
-                    Text("保存")
+                    DshaButtonLabel("保存")
                 }
             }
         }

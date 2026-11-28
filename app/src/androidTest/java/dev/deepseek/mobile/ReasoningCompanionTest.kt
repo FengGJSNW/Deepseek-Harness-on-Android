@@ -32,6 +32,37 @@ class ReasoningCompanionTest {
     }
 
     @Test
+    fun discoveredSolOffersAllFiveEffortsAndUltra() {
+        ui.waitUntil(30000) { AssistantState.ready }
+        val previous = AssistantState.policy
+        val key = CredentialInfo("sol-test", "测试", "", true, ApiProvider.OPENAI)
+        val id = "gpt-6.1-sol"
+        val inventory = org.json.JSONObject("""{"inventory":{"sol-test":[{"id":"gpt-6.1-sol"}]}}""")
+        try {
+            ui.runOnUiThread {
+                resetTransientUiForTest()
+                AssistantState.appMode = "work"
+                AssistantState.policy = ConnectionPolicy(connectedModels(key, inventory, emptySet()))
+                val c = AssistantState.addSession("")
+                c.model = id
+                c.modelConnection = key.id
+                c.effort = "off"
+            }
+            ui.onNodeWithContentDescription("模型与思考设置").performClick()
+            val grades = listOf("Low", "Medium", "High", "XHigh", "Max", "Ultra")
+            ui.onNodeWithTag("effort-title").assertTextEquals(grades.first())
+            for (index in 1 until grades.size) {
+                ui.onNodeWithTag("reasoning-slider").performSemanticsAction(SemanticsActions.SetProgress) {
+                    it(index.toFloat())
+                }
+                ui.onNodeWithTag("effort-title").assertTextEquals(grades[index])
+            }
+        } finally {
+            ui.runOnUiThread { AssistantState.policy = previous }
+        }
+    }
+
+    @Test
     fun modelAndEffortShareOnePopover() {
         ui.waitUntil(30000) { AssistantState.ready }
         ui.runOnUiThread {
@@ -55,9 +86,12 @@ class ReasoningCompanionTest {
         ui.mainClock.advanceTimeBy(1000)
         screen("v034-reasoning-ultra-b")
         ui.mainClock.autoAdvance = true
+        val modelFixture = CredentialInfo("model-picker-fixture", "测试", "••••••••", true)
+        ui.runOnUiThread { AssistantState.credentials.add(modelFixture) }
         ui.onNodeWithContentDescription("选择模型").performClick()
         ui.onNodeWithText("DeepSeek Pro").performClick()
         ui.runOnUiThread {
+            AssistantState.credentials.remove(modelFixture)
             assertEquals("deepseek-v4-pro", AssistantState.current.model)
             assertEquals("ultra", AssistantState.current.effort)
         }
@@ -85,14 +119,14 @@ class ReasoningCompanionTest {
             .sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         ui.onNodeWithTag("reasoning-panel").assertDoesNotExist()
         ui.onNodeWithContentDescription("会话列表").performClick()
-        ui.onNode(hasText("新对话") and SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
-            .performClick()
+        ui.onNodeWithTag("drawer-new-chat").performClick()
         ui.runOnUiThread { assertEquals("low", AssistantState.current.effort) }
         ui.onNodeWithContentDescription("模型与思考设置").performClick()
         ui.onNodeWithTag("reasoning-slider").performSemanticsAction(SemanticsActions.SetProgress) {
             it(1f)
         }
         ui.runOnUiThread { assertEquals("high", AssistantState.current.effort) }
+        AssistantState.awaitPersistence()
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
             .sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         ui.activityRule.scenario.recreate()

@@ -25,6 +25,10 @@ internal data class RuntimeImagePackage(
     val files: List<RuntimeArtifacts.Artifact>,
 )
 
+// Original Lite ZIPs contain the same pinned kernel, firmware and Alpine root filesystem.
+private val RuntimeImagePackage.legacyFiles
+    get() = if (kind == "alpine") files.filterNot { it.name.startsWith("base-") } else files
+
 /** ZIP paths and checksums are matched against the APK's trusted catalog before any commit. */
 internal suspend fun unpackRuntimeImage(
     input: InputStream,
@@ -58,16 +62,21 @@ internal suspend fun unpackRuntimeImage(
         ) {
             "不支持的镜像格式"
         }
-        val selected =
+        val current =
             catalog.firstOrNull {
                 it.kind == manifest.optString("kind") &&
                     it.release == manifest.optString("release") &&
                     it.image == manifest.optString("image")
             } ?: error("此镜像与当前 DSHA 版本不兼容")
         val declared = manifest.getJSONObject("files")
-        require(declared.keys().asSequence().toSet() == selected.files.map { it.name }.toSet()) {
-            "镜像清单不完整"
-        }
+        val names = declared.keys().asSequence().toSet()
+        val selected =
+            when {
+                names == current.files.map { it.name }.toSet() -> current
+                current.kind == "alpine" && names == current.legacyFiles.map { it.name }.toSet() ->
+                    current.copy(files = current.legacyFiles)
+                else -> error("镜像清单不完整")
+            }
         for (spec in selected.files) {
             val item = declared.getJSONObject(spec.name)
             require(
@@ -174,35 +183,43 @@ internal class RuntimeImages private constructor(private val context: Context) {
     private val lock = Mutex()
     private val imported = MutableStateFlow(available())
     val availableImages = imported.asStateFlow()
+    private val baseTools = MutableStateFlow(hasBasePackages())
+    val availableBaseTools = baseTools.asStateFlow()
+
+    private fun isCached(spec: RuntimeArtifacts.Artifact) =
+        File(RuntimeArtifacts.directory(context), spec.name).let {
+            it.isFile && it.length() == spec.bytes
+        }
 
     private fun available() =
-        catalog
-            .filter { p ->
-                p.files.all { spec ->
-                    File(RuntimeArtifacts.directory(context), spec.name).let {
-                        it.isFile && it.length() == spec.bytes
-                    }
-                }
-            }
-            .map { it.kind }
-            .toSet()
+        catalog.filter { it.legacyFiles.all(::isCached) }.map { it.kind }.toSet()
 
     fun imageSpec(kind: String) =
         catalog.first { it.kind == kind }.let { p -> p.files.first { it.name == p.image } }
 
     fun hasImage(kind: String) = kind in available()
 
-    suspend fun toolPackage(relative: String): ByteArray =
+    fun hasBasePackages(): Boolean {
+        val files =
+            catalog.first { it.kind == "alpine" }.files.filter { it.name.startsWith("base-") }
+        return files.isNotEmpty() && files.all(::isCached)
+    }
+
+    suspend fun basePackage(relative: String): ByteArray = packageFile("alpine", "base-", relative)
+
+    suspend fun toolPackage(relative: String): ByteArray = packageFile("tools", "tools-", relative)
+
+    private suspend fun packageFile(kind: String, prefix: String, relative: String): ByteArray =
         withContext(Dispatchers.IO) {
             require(
                 relative.matches(
                     Regex("(?:main|community)/x86/(?:APKINDEX[.]tar[.]gz|[A-Za-z0-9._+~-]+[.]apk)"),
                 ),
             )
-            val name = "tools-" + relative.replace("/x86/", "-")
+            val name = prefix + relative.replace("/x86/", "-")
             val spec =
-                catalog.first { it.kind == "tools" }.files.firstOrNull { it.name == name }
-                    ?: error("DSHA Tool 缺少 $relative，请重新导入工具包或改用官方软件源")
+                catalog.first { it.kind == kind }.files.firstOrNull { it.name == name }
+                    ?: error("本机工具仓库缺少 $relative，请重新导入对应 ZIP")
             val file = File(RuntimeArtifacts.directory(context), spec.name)
             check(file.isFile && file.length() == spec.bytes) { "本机工具包文件丢失，请重新导入" }
             val bytes = file.readBytes()
@@ -232,6 +249,7 @@ internal class RuntimeImages private constructor(private val context: Context) {
                     }
                     importPreferences.edit().putString(image.kind, uri.toString()).apply()
                     imported.value = available()
+                    baseTools.value = hasBasePackages()
                     image
                 } finally {
                     // Only this import's private staging folder; existing images/VMs are untouched.

@@ -52,6 +52,28 @@ class GlassPressTest {
     }
 
     @Test
+    fun heldPopupLimitsTravelMoreAsTheFarthestRowGetsFurtherAway() {
+        val small = androidx.compose.ui.geometry.Size(200f, 180f)
+        val large = androidx.compose.ui.geometry.Size(300f, 540f)
+        val finger = Offset(80f, 400f)
+        val smallPull = popupGlassPull(finger, small, 1f)
+        val largePull = popupGlassPull(finger, large, 1f)
+        assertTrue(smallPull.y in 1f..6f)
+        assertTrue(largePull.y in 1f..4f && largePull.y < smallPull.y)
+        assertTrue(largePull.y < glassPull(finger, large).y)
+        assertEquals(largePull.y * 3f, popupGlassPull(finger * 3f, large * 3f, 3f).y, .001f)
+        assertEquals(Offset.Zero, popupGlassPull(Offset.Zero, large, 1f))
+        val motion = GlassPressMotion(popup = true).apply {
+            panel = small
+            lift.floatValue = 1f
+            maxGrowth = 1f
+            pull = androidx.compose.runtime.mutableStateOf(smallPull)
+        }
+        assertTrue(motion.transform().scaleX in 1f..1.006f)
+        assertTrue(motion.transform().scaleY in 1f..1.006f)
+    }
+
+    @Test
     fun productionGlassSamplesLiveDisplayListWhileBackgroundMoves() {
         lateinit var recordedSource: ChatBackdrop
         lateinit var list: androidx.compose.foundation.lazy.LazyListState

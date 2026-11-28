@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>DSHA · 转发服务设置</title>
+    <link rel="stylesheet" href="/admin.css" />
+    <script defer src="/admin.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand" aria-hidden="true">D</div>
+        <div>
+          <p class="eyebrow">DSHA · ONEBOT</p>
+          <h1>转发服务</h1>
+        </div>
+        <span class="local">仅本机访问</span>
+      </header>
+      <section class="intro">
+        <h2>连接你的 AstrBot</h2>
+        <p>通过 SSH 隧道管理连接。设置会保存在服务器，聊天内容不会存储在这里。</p>
+      </section>
+      <section class="status-grid" aria-label="运行状态">
+        <div class="status">
+          <span id="phone-dot" class="dot"></span>
+          <div><span class="caption">手机</span><strong id="phone-status">读取中</strong></div>
+        </div>
+        <div class="status">
+          <span id="bot-dot" class="dot"></span>
+          <div><span class="caption">AstrBot</span><strong id="bot-status">读取中</strong></div>
+        </div>
+        <div class="status listener">
+          <div><span class="caption">转发监听</span><strong id="listener">—</strong></div>
+          <span class="tag" id="tls">—</span>
+        </div>
+      </section>
+      <form id="settings" autocomplete="off">
+        <div class="columns">
+          <section class="card">
+            <div class="section-title">
+              <span class="number">01</span>
+              <div>
+                <h2>AstrBot 连接</h2>
+                <p>使用机器人实例的反向 WebSocket 地址</p>
+              </div>
+            </div>
+            <label for="upstream">上游地址</label
+            ><input
+              id="upstream"
+              name="upstream"
+              type="url"
+              required
+              spellcheck="false"
+              placeholder="ws://127.0.0.1:6201/ws"
+            />
+            <label for="bot-token"
+              >AstrBot 令牌 <span id="bot-set" class="field-status"></span></label
+            ><input
+              id="bot-token"
+              name="bot-token"
+              type="password"
+              autocomplete="new-password"
+              maxlength="2048"
+              placeholder="留空保持现有令牌"
+            />
+            <label class="check"><input id="clear-bot" type="checkbox" />清除 AstrBot 令牌</label>
+          </section>
+          <section class="card">
+            <div class="section-title">
+              <span class="number">02</span>
+              <div>
+                <h2>手机接入</h2>
+                <p>与 DSHA 的远程机器人连接使用同一令牌</p>
+              </div>
+            </div>
+            <label for="phone-token"
+              >手机令牌 <span id="phone-set" class="field-status"></span></label
+            ><input
+              id="phone-token"
+              name="phone-token"
+              type="password"
+              autocomplete="new-password"
+              maxlength="2048"
+              placeholder="留空保持现有令牌"
+            />
+            <div class="actions">
+              <button type="button" class="secondary" id="generate">生成新令牌</button
+              ><button type="button" class="secondary" id="copy-token">复制新令牌</button>
+            </div>
+            <p class="hint">新令牌至少 24 位。更换后请同步更新手机端；旧令牌不会在网页中回显。</p>
+          </section>
+        </div>
+        <div class="save-bar">
+          <p>应用更改后，已连接的手机将重新连接。</p>
+          <div class="actions">
+            <button type="button" class="secondary" id="reload">重新载入</button
+            ><button type="submit" id="save" disabled>保存并应用</button>
+          </div>
+        </div>
+        <p id="notice" role="status" aria-live="polite"></p>
+      </form>
+      <details class="access">
+        <summary>通过 SSH 在本地访问</summary>
+        <p>在自己的电脑上运行，然后保持此终端连接：</p>
+        <code id="ssh">ssh -N -L 6290:127.0.0.1:6290 用户@服务器</code>
+        <p>
+          浏览器打开
+          <strong id="local-url">http://127.0.0.1:6290</strong>。无需为设置网页开放公网端口。
+        </p>
+        <p>转发端口与 TLS 证书沿用服务启动参数；此页面只修改连接配置。</p>
+      </details>
+      <footer>DSHA 0.9.0 · OneBot v11 转发服务</footer>
+    </main>
+  </body>
+</html>

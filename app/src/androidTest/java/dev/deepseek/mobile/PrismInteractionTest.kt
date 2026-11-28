@@ -16,7 +16,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -54,7 +56,7 @@ class PrismInteractionTest {
     }
 
     @Test
-    fun sessionShortPressEntersWhileLongPressPeelsIntoTitledMenuAndNestedProjectCard() {
+    fun sessionShortPressEntersAndOnlyMoreOpensTheTitledMenuAndNestedProjectCard() {
         val conversation = Conversation(title = "液态菜单回归会话")
         val selected = AssistantState.selectedId
         val mode = AssistantState.appMode
@@ -83,9 +85,11 @@ class PrismInteractionTest {
             assertEquals(1, entries)
             assertEquals(conversation.id, AssistantState.selectedId)
             ui.onNodeWithTag("session-context-menu").assertDoesNotExist()
+            ui.onNodeWithText(conversation.title).performTouchInput { longClick() }
+            ui.onNodeWithTag("session-context-menu").assertDoesNotExist()
+            assertEquals(1, entries)
             ui.mainClock.autoAdvance = false
-            ui.onNodeWithText(conversation.title)
-                .performSemanticsAction(SemanticsActions.OnLongClick)
+            ui.onNodeWithContentDescription("更多：${conversation.title}").performClick()
             ui.mainClock.advanceTimeBy(112)
             TestSnapshots.capture(ui, "086-session-peel-112ms")
             ui.mainClock.autoAdvance = true
@@ -97,7 +101,7 @@ class PrismInteractionTest {
                 )
                 .assertIsDisplayed()
             TestSnapshots.capture(ui, "086-session-peel-settled")
-            assertEquals("Long press must not enter the conversation", 1, entries)
+            assertEquals("More must not enter the conversation", 1, entries)
 
             val item = popupScreenRect(ui.onNodeWithText("移动到项目"))
             ui.mainClock.autoAdvance = false
@@ -111,7 +115,7 @@ class PrismInteractionTest {
             android.util.Log.i("PrismGeometry", "item=$item header=$header")
             assertTrue(
                 "The submenu header must land on its source row: $item -> $header",
-                kotlin.math.abs(item.center.y - header.center.y) <
+                kotlin.math.abs(item.center.y - header.center.y) <=
                     with(ui.density) { 16.dp.toPx() },
             )
             ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
@@ -126,7 +130,7 @@ class PrismInteractionTest {
             assertEquals(1, entries)
             ui.onNodeWithText(conversation.title).performClick()
             assertEquals(2, entries)
-            ui.onNodeWithText("Remote").assertIsDisplayed()
+            ui.onNodeWithText("远程").assertIsDisplayed()
             ui.onNodeWithText("Remote SSH").assertDoesNotExist()
         } finally {
             ui.mainClock.autoAdvance = true
@@ -209,6 +213,97 @@ class PrismInteractionTest {
             it(0f)
         }
         assertEquals(64, megabytes)
+    }
+
+    @Test
+    fun cancellingAudioScrubResumesPlaybackPositionWithoutFinishingTheSeek() {
+        var position by mutableFloatStateOf(30_000f)
+        var scrub by mutableStateOf<Float?>(null)
+        var finishes = 0
+        var cancellations = 0
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                MaterialTheme {
+                    Box(Modifier.width(320.dp).safeDrawingPadding()) {
+                        CleanSlider(
+                            value = scrub ?: position,
+                            onValueChange = { scrub = it },
+                            valueRange = 0f..60_000f,
+                            showStepButtons = false,
+                            label = "音频播放进度",
+                            onValueChangeCancelled = {
+                                cancellations++
+                                scrub = null
+                            },
+                            onValueChangeFinished = {
+                                finishes++
+                                scrub?.let { position = it }
+                                scrub = null
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        val slider = ui.onNodeWithTag("parameter-slider")
+        slider.performTouchInput {
+            down(center)
+            moveTo(Offset(width * .8f, centerY))
+        }
+        ui.runOnIdle {
+            assertTrue("A deliberate drag must begin a pending seek", (scrub ?: 0f) > position)
+            assertEquals(0, finishes)
+        }
+        slider.performTouchInput { cancel() }
+        ui.runOnIdle {
+            assertNull("Cancellation must release the temporary audio scrub", scrub)
+            assertEquals(1, cancellations)
+            assertEquals(0, finishes)
+            assertEquals(30_000f, position, .01f)
+            position = 33_000f
+        }
+        slider.assertRangeInfoEquals(ProgressBarRangeInfo(33_000f, 0f..60_000f))
+    }
+
+    @Test
+    fun sliderWithoutStepButtonsKeepsAccessibleProgressAndCustomAudioDescriptions() {
+        var position by mutableFloatStateOf(15_000f)
+        var finishes = 0
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                MaterialTheme {
+                    Box(Modifier.width(320.dp).safeDrawingPadding()) {
+                        CleanSlider(
+                            value = position,
+                            onValueChange = { position = it },
+                            valueRange = 0f..60_000f,
+                            showStepButtons = false,
+                            label = "音频播放进度",
+                            valueDescription = "${position.toInt()} 毫秒 / 60000 毫秒",
+                            onValueChangeFinished = { finishes++ },
+                        )
+                    }
+                }
+            }
+        }
+        ui.onNodeWithContentDescription("增大参数").assertDoesNotExist()
+        ui.onNodeWithContentDescription("减小参数").assertDoesNotExist()
+        val slider = ui.onNodeWithContentDescription("音频播放进度")
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { set ->
+            assertTrue(set(45_000f))
+        }
+        slider
+            .assertRangeInfoEquals(ProgressBarRangeInfo(45_000f, 0f..60_000f))
+            .assert(
+                SemanticsMatcher.expectValue(
+                    SemanticsProperties.StateDescription,
+                    "45000 毫秒 / 60000 毫秒",
+                ),
+            )
+        ui.runOnIdle {
+            assertEquals(45_000f, position, .01f)
+            assertEquals(1, finishes)
+        }
     }
 
     @Test
@@ -318,7 +413,7 @@ class PrismInteractionTest {
                                         },
                                     ) {
                                         GlassMenuRow(AppIcons.Edit, "编辑") {}
-                                        GlassMenuDivider()
+                                        GlassMenuGap()
                                         GlassMenuRow(AppIcons.FolderOpen, "移动") {}
                                     }
                                 }

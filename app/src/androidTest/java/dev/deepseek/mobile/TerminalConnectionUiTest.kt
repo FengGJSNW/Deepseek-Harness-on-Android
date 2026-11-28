@@ -28,7 +28,7 @@ class TerminalConnectionUiTest {
         ui.onNodeWithText("手机权限").performScrollTo().performClick()
         ui.onNodeWithText("执行权限与工具").performClick()
         ui.onNodeWithText("终端运行环境").performScrollTo().performClick()
-        ui.onNodeWithText("Shizuku Shell").performScrollTo().performClick()
+        ui.onNodeWithText("Shell").performScrollTo().performClick()
         ui.waitUntil(15000) { AgentService.current!!.terminal.connections.shellState.ready }
         assertEquals(2000, AgentService.current!!.terminal.connections.shellState.uid)
         assertEquals(

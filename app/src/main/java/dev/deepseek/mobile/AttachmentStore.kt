@@ -74,6 +74,23 @@ class AttachmentStore(private val context: Context) {
         return target
     }
 
+    /** Original uploads, in picker order. Older Work messages only have the JPEG preview. */
+    internal fun sandboxInputs(task: PhoneTask): List<Pair<LocalAttachment, File>> =
+        (task.images + task.files).distinct().map { sandboxInput(task, it) }
+
+    internal fun sandboxInput(task: PhoneTask, id: String): Pair<LocalAttachment, File> {
+        require(id in task.images || id in task.files) { "只能使用本轮附件" }
+        if (id in task.images && !directory(id).exists()) {
+            val jpeg = File(context.filesDir, "screens/$id.jpg")
+            check(jpeg.canonicalFile == jpeg.absoluteFile && jpeg.isFile) { "本轮图片已失效，请重新选择" }
+            return LocalAttachment(id, task.sessionId, "图片.jpg", "image/jpeg", jpeg.length()) to jpeg
+        }
+        val item = get(id)
+        check(item.sessionId == task.sessionId) { "附件不属于当前会话" }
+        check(id !in task.images || item.mime.startsWith("image/")) { "请选择图片文件" }
+        return item to file(id)
+    }
+
     fun recordSource(id: String, source: String, taskId: String) {
         val file = AtomicFile(File(directory(id), "metadata.json"))
         val data =
@@ -163,6 +180,11 @@ class AttachmentStore(private val context: Context) {
         val original = File(context.filesDir, "screens/$id.jpg")
         require(original.isFile && original.canonicalFile == original.absoluteFile)
         return original.inputStream().use { save(it, sessionId, "图片.jpg", "image/jpeg", id) }
+    }
+
+    internal fun discardUnpublished(info: LocalAttachment) {
+        if (get(info.id) == info && directory(info.id).deleteRecursively())
+            context.contentResolver.notifyChange(AttachmentDocuments.rootUri(context), null)
     }
 
     fun text(id: String, maxChars: Int = 100000): String =

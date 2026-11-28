@@ -26,6 +26,7 @@ internal fun DrawerSearchHeader(
     modeMenu: @Composable ColumnScope.() -> Unit = {},
     onMode: () -> Unit,
 ) {
+    val transition = LocalAppModeTransition.current
     var searchBounds by remember { mutableStateOf(Rect.Zero) }
     Row(
         modifier.fillMaxWidth().height(56.dp).testTag("drawer-search-header"),
@@ -36,19 +37,33 @@ internal fun DrawerSearchHeader(
             { if (modeExpanded) onMode() },
             width = 268.dp,
             placement = MenuPlacement.BelowControl,
+            menuTop = searchBounds.takeUnless { it.isEmpty }?.top,
             toggleAnchor = true,
             tag = "drawer-mode-menu",
             openOnPress = onMode,
             anchor = {
                 Row(
                     Modifier.testTag("drawer-mode")
+                        .graphicsLayer { alpha = transition?.titleAlpha(work) ?: 1f }
                         .clip(ContinuousShape(16.dp))
-                        .clickable(onClick = onMode)
+                        .clickable(
+                            interactionSource =
+                                remember {
+                                    androidx.compose.foundation.interaction
+                                        .MutableInteractionSource()
+                                },
+                            indication = null,
+                            onClick = onMode,
+                        )
                         .heightIn(min = 48.dp)
                         .padding(horizontal = 10.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(if (work) "Work" else "Chat", style = PrismTypography.pageTitle)
+                    Text(
+                        if (work) "Work" else "Chat",
+                        style = PrismTypography.pageTitle,
+                        color = WhaleInk,
+                    )
                     Icon(
                         AppIcons.ExpandMore,
                         null,
@@ -66,7 +81,12 @@ internal fun DrawerSearchHeader(
                 .inactiveIf(searchVisible || searchButtonAlpha < .1f),
         ) {
             DshaIconButton("搜索内容", { onSearch(searchBounds) }, size = 48.dp, glass = true) {
-                Icon(AppIcons.Search, null, Modifier.size(22.dp), tint = WhaleInk)
+                Icon(
+                    AppIcons.Search,
+                    null,
+                    Modifier.size(22.dp),
+                    tint = WhaleInk,
+                )
             }
         }
     }

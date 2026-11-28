@@ -7,6 +7,32 @@ import org.junit.Test
 
 class PressMenuTrackingTest {
     @Test
+    fun submenuLandingWaitsForNewMotionAndCannotPickThroughTheChild() {
+        val tracker = PressMenuTracking()
+        val bounds = { Rect(0f, 40f, 100f, 120f) }
+        var picks = 0
+        tracker.layer("parent", 1)
+        tracker.register("parent row", bounds, 1) { fail("covered parent was picked") }
+        fun enter() {
+            tracker.begin(Offset.Zero)
+            tracker.move(Offset(20f, 60f), 8f)
+            assertTrue(tracker.land("parent row"))
+            tracker.layer("child", 2)
+            tracker.register("child row", bounds, 2) { picks++ }
+        }
+        enter()
+        tracker.release(Offset(20f, 60f))
+        assertEquals(0, picks)
+        tracker.layer("child", null)
+        enter()
+        tracker.move(Offset(21f, 60f), 8f)
+        assertNull(tracker.hovered)
+        tracker.move(Offset(40f, 60f), 8f)
+        tracker.release(Offset(40f, 60f))
+        assertEquals(1, picks)
+    }
+
+    @Test
     fun holdingWithoutDraggingKeepsTheMenuOpenWithoutSelecting() {
         val tracking = PressMenuTracking()
         var clicks = 0

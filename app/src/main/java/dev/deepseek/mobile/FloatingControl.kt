@@ -97,6 +97,9 @@ class FloatingControl(private val service: AgentService) {
                     this.text = text
                     textSize = 12f
                     isAllCaps = false
+                    setSingleLine(true)
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    contentDescription = text
                     setTextColor(0xFF426EFE.toInt())
                     background =
                         ContinuousDrawable(
@@ -107,9 +110,9 @@ class FloatingControl(private val service: AgentService) {
                         )
                     stateListAnimator = null
                     elevation = 0f
-                    minimumHeight = 0
+                    minimumHeight = dp(44)
                     setPadding(dp(8), 0, dp(8), 0)
-                    layoutParams = LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(5) }
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) }
                     setOnClickListener { action() }
                 },
             )

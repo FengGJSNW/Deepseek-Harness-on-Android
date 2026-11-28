@@ -4,11 +4,11 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -65,60 +65,63 @@ internal fun CenterIsland(close: () -> Unit, content: @Composable () -> Unit) {
         { if (behind == 0) dismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        val view = LocalView.current
-        val window =
-            (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-                ?: (view as? androidx.compose.ui.window.DialogWindowProvider)?.window
-        val first = level == 0 || (level < 0 && IslandStack.layers.isEmpty())
-        DisposableEffect(window, first) {
-            window?.setDimAmount(if (first) .18f else .10f)
-            onDispose {}
-        }
-        val screen = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
-        // A stable window size prevents WindowManager relayout during stack motion.
-        // Keep the viewport within the available window instead of measuring to the full display.
-        val viewport = (screen * .86f).coerceAtLeast(120.dp)
-        val maxCardHeight = (screen * .79f).coerceAtMost(viewport - 40.dp).coerceAtLeast(80.dp)
-        val shape = remember { ContinuousShape(28.dp) }
-        Box(
-            Modifier.widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .height(viewport)
-                .inactiveIf(behind > 0)
-                .testTag("island-backdrop")
-                .pointerInput(Unit) { detectTapGestures(onTap = { dismiss() }) },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (behind > 0) {
-                val topHeight =
-                    IslandStack.layers.lastOrNull()?.let { IslandStack.heights[it] } ?: 0
-                val ownHeight = IslandStack.heights[id] ?: 0
-                // A taller front card only changes the rear outline, never its preview layout.
-                if (topHeight > ownHeight) {
-                    val height = with(LocalDensity.current) { topHeight.toDp() }
-                    Box(Modifier.fillMaxWidth().graphicsLayer(transform).padding(20.dp)) {
-                        Surface(
-                            Modifier.fillMaxWidth().height(height).floatingIslandShadow(shape),
-                            shape = shape,
-                            color = Color.White,
-                            border = BorderStroke(.7.dp, WhaleLine),
-                        ) {}
+        GlassWindowContent {
+            val view = LocalView.current
+            val window =
+                (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                    ?: (view as? androidx.compose.ui.window.DialogWindowProvider)?.window
+            val first = level == 0 || (level < 0 && IslandStack.layers.isEmpty())
+            DisposableEffect(window, first) {
+                window?.setDimAmount(if (first) .18f else .10f)
+                onDispose {}
+            }
+            val screen = appWindowSize().height
+            // A stable window size prevents WindowManager relayout during stack motion.
+            // Keep the viewport within the available window instead of measuring to the full
+            // display.
+            val viewport = (screen * .86f).coerceAtLeast(120.dp)
+            val maxCardHeight = (screen * .79f).coerceAtMost(viewport - 40.dp).coerceAtLeast(80.dp)
+            val shape = remember { ContinuousShape(28.dp) }
+            Box(
+                Modifier.widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .height(viewport)
+                    .inactiveIf(behind > 0)
+                    .testTag("island-backdrop")
+                    .pointerInput(Unit) { detectTapGestures(onTap = { dismiss() }) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (behind > 0) {
+                    val topHeight =
+                        IslandStack.layers.lastOrNull()?.let { IslandStack.heights[it] } ?: 0
+                    val ownHeight = IslandStack.heights[id] ?: 0
+                    // A taller front card only changes the rear outline, never its preview layout.
+                    if (topHeight > ownHeight) {
+                        val height = with(LocalDensity.current) { topHeight.toDp() }
+                        Box(Modifier.fillMaxWidth().graphicsLayer(transform).padding(20.dp)) {
+                            Surface(
+                                Modifier.fillMaxWidth().height(height).floatingIslandShadow(shape),
+                                shape = shape,
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(.7.dp, WhaleLine),
+                            ) {}
+                        }
                     }
                 }
-            }
-            Box(Modifier.fillMaxWidth().graphicsLayer(transform).padding(20.dp)) {
-                Surface(
-                    Modifier.fillMaxWidth()
-                        .heightIn(max = maxCardHeight)
-                        .onSizeChanged { IslandStack.heights[id] = it.height }
-                        .floatingIslandShadow(shape)
-                        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                        .testTag("center-island"),
-                    shape = shape,
-                    color = Color.White,
-                    border = BorderStroke(.7.dp, WhaleLine),
-                ) {
-                    CompositionLocalProvider(LocalMenuInIsland provides true) { content() }
+                Box(Modifier.fillMaxWidth().graphicsLayer(transform).padding(20.dp)) {
+                    Surface(
+                        Modifier.fillMaxWidth()
+                            .heightIn(max = maxCardHeight)
+                            .onSizeChanged { IslandStack.heights[id] = it.height }
+                            .floatingIslandShadow(shape)
+                            .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                            .testTag("center-island"),
+                        shape = shape,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(.7.dp, WhaleLine),
+                    ) {
+                        CompositionLocalProvider(LocalMenuInIsland provides true) { content() }
+                    }
                 }
             }
         }

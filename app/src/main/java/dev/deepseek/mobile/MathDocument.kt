@@ -133,23 +133,30 @@ internal object MathDocument {
         document.accept(
             object : AbstractVisitor() {
                 override fun visit(image: Image) {
-                    // No unsolicited external requests; attachment images retain their native
-                    // preview.
-                    image.insertBefore(Text("[图片：${image.destination.take(160)}]"))
+                    // Images remain a deliberate preview action even in a formula document.
+                    val label =
+                        (image.firstChild as? Text)?.literal?.takeIf { it.isNotBlank() } ?: "图片附件"
+                    if (MarkdownDocument.safeLink(image.destination)) {
+                        val link = org.commonmark.node.Link(image.destination, null)
+                        link.appendChild(Text("$label · 点击预览"))
+                        image.insertBefore(link)
+                    } else image.insertBefore(Text(label))
                     image.unlink()
                 }
             },
         )
-        var html = renderer.render(document)
-        formulas.forEach { (token, formula) ->
+        val html = renderer.render(document)
+        if (formulas.isEmpty()) return html
+        // Scan once: replacing the whole document per formula grows quadratically.
+        return Regex(Regex.escape(prefix) + "[0-9]+END").replace(html) { match ->
+            val formula = formulas[match.value] ?: return@replace match.value
             val safe =
                 formula
                     .replace("&", "&amp;")
                     .replace("<", "&lt;")
                     .replace(">", "&gt;")
                     .replace("\"", "&quot;")
-            html = html.replace(token, "<span class=\"tex-source\">$safe</span>")
+            "<span class=\"tex-source\">$safe</span>"
         }
-        return html
     }
 }

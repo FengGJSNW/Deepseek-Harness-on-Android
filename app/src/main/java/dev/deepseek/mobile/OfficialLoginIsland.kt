@@ -2,12 +2,16 @@ package dev.deepseek.mobile
 
 import android.view.ViewGroup
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,8 +26,8 @@ internal fun OfficialLoginIsland() {
     val auth = chat.auth
     val context = LocalContext.current
     val uri = LocalUriHandler.current
-    var account by remember { mutableStateOf(TextFieldValue()) }
-    var credential by remember(auth.mode) { mutableStateOf(TextFieldValue()) }
+    var account by remember { mutableStateOf("") }
+    var credential by remember(auth.mode) { mutableStateOf("") }
     var visible by remember(auth.mode) { mutableStateOf(false) }
     var agreed by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(false) }
@@ -57,97 +61,77 @@ internal fun OfficialLoginIsland() {
                     )
                 }
                 if (waiting || chat.failure.isNotBlank())
-                    DshaTextButton(onClick = { chat.retry(context) }) { Text("重新连接") }
+                    DshaTonalButton(onClick = { chat.retry(context) }) { DshaButtonLabel("重新连接") }
             } else {
                 val password = auth.mode == "password"
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    DshaTextButton(
-                        onClick = {
-                            credential = TextFieldValue()
-                            chat.setLoginMode("sms")
-                        },
-                        enabled = !chat.authBusy,
-                    ) {
-                        Text("验证码登录", color = if (!password) WhaleBlue else WhaleMuted)
-                    }
-                    DshaTextButton(
-                        onClick = {
-                            credential = TextFieldValue()
-                            chat.setLoginMode("password")
-                        },
-                        enabled = !chat.authBusy,
-                    ) {
-                        Text("密码登录", color = if (password) WhaleBlue else WhaleMuted)
-                    }
-                }
-                OutlinedTextField(
+                DshaSegments(
+                    listOf("sms" to "验证码登录", "password" to "密码登录"),
+                    auth.mode,
+                    { mode ->
+                        credential = ""
+                        chat.setLoginMode(mode)
+                    },
+                    enabled = !chat.authBusy,
+                )
+                DshaInputField(
+                    if (password) "手机号 / 邮箱" else "手机号（+86）",
                     account,
                     { account = it },
-                    label = { Text(if (password) "手机号 / 邮箱" else "手机号（+86）") },
-                    leadingIcon = {
-                        Icon(AppIcons.Chat, null, Modifier.size(19.dp), tint = WhaleMuted)
-                    },
-                    singleLine = true,
                     enabled = !chat.authBusy,
-                    shape = ContinuousShape(14.dp),
                     keyboardOptions =
                         KeyboardOptions(
                             keyboardType = if (password) KeyboardType.Email else KeyboardType.Phone,
                         ),
-                    modifier = Modifier.fillMaxWidth().testTag("official-login-account"),
-                    visualTransformation = UprightSymbols.transformation,
+                    modifier = Modifier.testTag("official-login-account"),
                 )
-                OutlinedTextField(
+                DshaInputField(
+                    if (password) "密码" else "验证码",
                     credential,
-                    { credential = if (password) it else it.copy(text = it.text.take(6)) },
-                    label = { Text(if (password) "密码" else "验证码") },
-                    leadingIcon = {
-                        Icon(AppIcons.Key, null, Modifier.size(19.dp), tint = WhaleMuted)
-                    },
-                    trailingIcon = {
-                        if (password)
-                            DshaTextButton(onClick = { visible = !visible }) {
-                                Text(if (visible) "隐藏" else "显示", fontSize = 12.sp)
-                            }
-                        else
-                            DshaTextButton(
-                                onClick = {
-                                    chat.submitLogin(
-                                        "sms",
-                                        account.text.trim(),
-                                        "",
-                                        codeOnly = true,
-                                    )
-                                },
-                                enabled =
-                                    !chat.authBusy &&
-                                        auth.codeEnabled &&
-                                        Regex("1[0-9]{10}").matches(account.text.trim()) &&
-                                        agreed,
-                            ) {
-                                Text(auth.codeLabel, fontSize = 12.sp)
-                            }
-                    },
-                    visualTransformation =
-                        if (password && !visible) PasswordVisualTransformation()
-                        else VisualTransformation.None,
-                    singleLine = true,
+                    { credential = if (password) it else it.take(6) },
+                    secret = password && !visible,
                     enabled = !chat.authBusy,
-                    shape = ContinuousShape(14.dp),
                     keyboardOptions =
                         KeyboardOptions(
                             keyboardType =
                                 if (password) KeyboardType.Password
                                 else KeyboardType.NumberPassword,
                         ),
-                    modifier = Modifier.fillMaxWidth().testTag("official-login-secret"),
+                    modifier = Modifier.testTag("official-login-secret"),
                 )
+                DshaActionRow(horizontalArrangement = Arrangement.End) {
+                    if (password)
+                        DshaTonalButton(onClick = { visible = !visible }) {
+                            DshaButtonLabel(if (visible) "隐藏密码" else "显示密码")
+                        }
+                    else
+                        DshaTonalButton(
+                            onClick = {
+                                chat.submitLogin("sms", account.trim(), "", codeOnly = true)
+                            },
+                            enabled =
+                                !chat.authBusy &&
+                                    auth.codeEnabled &&
+                                    Regex("1[0-9]{10}").matches(account.trim()) &&
+                                    agreed,
+                        ) {
+                            DshaButtonLabel(auth.codeLabel)
+                        }
+                }
                 Row(verticalAlignment = Alignment.Top) {
-                    Checkbox(
-                        agreed,
-                        { agreed = it },
-                        Modifier.size(30.dp).testTag("official-login-agreement"),
-                    )
+                    Box(
+                        Modifier.size(44.dp)
+                            .testTag("official-login-agreement")
+                            .semantics { contentDescription = "同意 DeepSeek 用户协议与隐私政策" }
+                            .toggleable(
+                                agreed,
+                                role = Role.Checkbox,
+                            ) {
+                                agreed = it
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        DshaSelectionMark(agreed)
+                    }
                     Column(Modifier.weight(1f).padding(start = 5.dp)) {
                         Text(
                             "我已阅读并同意 DeepSeek 的用户协议与隐私政策。",
@@ -155,7 +139,7 @@ internal fun OfficialLoginIsland() {
                             lineHeight = 16.sp,
                             color = WhaleMuted,
                         )
-                        Row {
+                        DshaActionRow {
                             DshaTextButton(
                                 onClick = {
                                     uri.openUri(
@@ -164,7 +148,7 @@ internal fun OfficialLoginIsland() {
                                 },
                                 contentPadding = PaddingValues(end = 10.dp),
                             ) {
-                                Text("用户协议", fontSize = 11.sp)
+                                DshaButtonLabel("用户协议", fontSize = 11.sp)
                             }
                             DshaTextButton(
                                 onClick = {
@@ -174,7 +158,7 @@ internal fun OfficialLoginIsland() {
                                 },
                                 contentPadding = PaddingValues(0.dp),
                             ) {
-                                Text("隐私政策", fontSize = 11.sp)
+                                DshaButtonLabel("隐私政策", fontSize = 11.sp)
                             }
                         }
                     }
@@ -182,20 +166,22 @@ internal fun OfficialLoginIsland() {
                 if (!password)
                     Text("未注册的手机号将由 DeepSeek 自动注册。", fontSize = 11.sp, color = WhaleMuted)
                 DshaButton(
-                    onClick = { chat.submitLogin(auth.mode, account.text.trim(), credential.text) },
+                    onClick = { chat.submitLogin(auth.mode, account.trim(), credential) },
                     enabled =
                         agreed &&
                             !chat.authBusy &&
-                            account.text.isNotBlank() &&
-                            if (password) credential.text.isNotEmpty()
-                            else Regex("[0-9]{6}").matches(credential.text),
+                            account.isNotBlank() &&
+                            if (password) credential.isNotEmpty()
+                            else Regex("[0-9]{6}").matches(credential),
                     shape = ContinuousShape(14.dp),
                     modifier = Modifier.fillMaxWidth().testTag("official-login-submit"),
                 ) {
-                    Text(if (chat.authBusy) "正在提交…" else "登录并进入 Chat")
+                    DshaButtonLabel(if (chat.authBusy) "正在提交…" else "登录并进入 Chat")
                 }
                 if (auth.challenge && !verification)
-                    DshaTextButton(onClick = { verification = true }) { Text("完成官方安全验证") }
+                    DshaTonalButton(onClick = { verification = true }) {
+                        DshaButtonLabel("完成官方安全验证")
+                    }
             }
             val message = chat.failure.ifBlank { auth.error }
             if (message.isNotBlank())

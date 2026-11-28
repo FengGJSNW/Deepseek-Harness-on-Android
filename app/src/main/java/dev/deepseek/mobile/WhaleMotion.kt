@@ -50,9 +50,9 @@ internal class WhaleMotion {
     val shownY
         get() = if (dragging) dragY else y.value
 
-    fun startDrag() {
+    fun startDrag(supportHeight: Float = 0f) {
         dragX = x.value
-        dragY = y.value
+        dragY = minOf(y.value, -supportHeight)
         dragging = true
         facingRight = false
         phase = "拖动"
@@ -63,14 +63,12 @@ internal class WhaleMotion {
         y.snapTo(dragY)
         dragging = false
         WhaleActivity.interact()
-        if (returnHome) {
-            phase = "归位"
-            coroutineScope {
-                launch { x.animateTo(0f, spring(.72f, 500f)) }
-                launch { y.animateTo(0f, spring(.72f, 500f)) }
-            }
-            phase = "停靠"
+        phase = "归位"
+        coroutineScope {
+            if (returnHome) launch { x.animateTo(0f, spring(.72f, 500f)) }
+            launch { y.animateTo(0f, spring(.72f, 500f)) }
         }
+        phase = "停靠"
     }
 }
 

@@ -160,7 +160,7 @@ index 840a394..3ef1124 100644
                  else -> transitioning(RunState.STARTING) {
                      host.startService(withLocalNetworkFallback(options)) && isCurrent(request)
 diff --git a/android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt b/android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt
-index 7d30952..1aa0fe6 100644
+index 7d30952..868c093 100644
 --- a/android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt
 +++ b/android/app/src/main/kotlin/com/follow/clash/plugins/AppPlugin.kt
 @@ -185,7 +185,9 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware
@@ -168,8 +168,8 @@ index 7d30952..1aa0fe6 100644
          when (call.method) {
              "moveTaskToBack" -> {
 -                activity?.moveTaskToBack(true)
-+                // When embedded, the previous Activity is the DSHA conversation.
-+                if (activity?.isTaskRoot == false) activity?.finish()
++                if (com.follow.clash.EmbeddedEngine.leaveEmbeddedPage?.invoke() == true) Unit
++                else if (activity?.isTaskRoot == false) activity?.finish()
 +                else activity?.moveTaskToBack(true)
                  result.success(true)
              }
@@ -827,6 +827,39 @@ index 0000000..acc99fd
 +  final String id => {'revision': revision, 'requestId': id},
 +  null => revision,
 +};
+diff --git a/lib/common/dsha_theme.dart b/lib/common/dsha_theme.dart
+new file mode 100644
+index 0000000..9cb66fc
+--- /dev/null
++++ b/lib/common/dsha_theme.dart
+@@ -0,0 +1,27 @@
++import 'package:flutter/widgets.dart';
++import 'package:fl_clash/ui/ui.dart';
++
++ColorScheme embeddedChatColorScheme(
++  ColorScheme scheme, {
++  required bool embedded,
++}) {
++  if (!embedded || scheme.brightness == Brightness.dark) return scheme;
++  return scheme.copyWith(
++    surface: const Color(0xFFFFFFFF),
++    surfaceContainer: const Color(0xFFF0F1F5),
++    surfaceBright: const Color(0xFFF5F6FA),
++    surfaceContainerLowest: const Color(0xFFFFFFFF),
++    surfaceContainerLow: const Color(0xFFEBEDF2),
++    surfaceContainerHigh: const Color(0xFFE3E6ED),
++    surfaceContainerHighest: const Color(0xFFD8DCE6),
++    primary: const Color(0xFF4367FF),
++    onPrimary: const Color(0xFFFFFFFF),
++    primaryContainer: const Color(0xFFE8EDFF),
++    onPrimaryContainer: const Color(0xFF29438C),
++    surfaceTint: const Color(0xFF4367FF),
++    onSurface: const Color(0xFF242733),
++    onSurfaceVariant: const Color(0xFF6F7483),
++    outline: const Color(0xFF8B90A0),
++    outlineVariant: const Color(0xFFD9DDE7),
++  );
++}
 diff --git a/lib/common/path.dart b/lib/common/path.dart
 index 540f0fe..0cafb12 100644
 --- a/lib/common/path.dart
@@ -1308,6 +1341,30 @@ index 9b90013..c677881 100644
          runApp(
            UncontrolledProviderScope(
              container: container,
+diff --git a/lib/manager/theme_manager.dart b/lib/manager/theme_manager.dart
+index 2f974e8..c0d708b 100644
+--- a/lib/manager/theme_manager.dart
++++ b/lib/manager/theme_manager.dart
+@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../providers/state.dart';
++import '../common/dsha_theme.dart';
+ 
+ /// A rebuilt ThemeData never equals the last, and ThemeCrossFade fades on that.
+ final _appThemes = <Brightness, ({Object inputs, ThemeData theme})>{};
+@@ -19,7 +20,10 @@ ThemeData watchAppTheme(WidgetRef ref, Brightness brightness) {
+   final fontFamily = ref.watch(
+     themeSettingProvider.select((state) => state.fontFamily),
+   );
+-  final colorScheme = ref.watch(genColorSchemeProvider(brightness));
++  final colorScheme = embeddedChatColorScheme(
++    ref.watch(genColorSchemeProvider(brightness)),
++    embedded: const bool.fromEnvironment('DSHA_EMBEDDED'),
++  );
+   final locales = [
+     ?getLocaleForString(locale),
+     ...WidgetsBinding.instance.platformDispatcher.locales,
 diff --git a/lib/plugins/service.dart b/lib/plugins/service.dart
 index b294602..6ce260c 100644
 --- a/lib/plugins/service.dart
@@ -1364,6 +1421,73 @@ index b294602..6ce260c 100644
          false;
    }
  
+diff --git a/lib/ui/scaffold/scaffold.dart b/lib/ui/scaffold/scaffold.dart
+index d06e41b..9c181b3 100644
+--- a/lib/ui/scaffold/scaffold.dart
++++ b/lib/ui/scaffold/scaffold.dart
+@@ -1,6 +1,7 @@
+ import 'dart:math' as math;
+ import 'dart:ui' show ImageFilter, lerpDouble;
+ 
++import 'package:fl_clash/common/dsha_agent.dart' show dshaAgentChannel, dshaEmbedded;
+ import 'package:flutter/foundation.dart';
+ import 'package:flutter/physics.dart';
+ import 'package:flutter/services.dart';
+@@ -49,6 +50,7 @@ class Scaffold extends StatefulWidget {
+   final Color? backgroundColor;
+   final String? title;
+   final Widget? titleWidget;
++  final bool sessionDrawer;
+   final List<PopupMenuItem> titleMenuItems;
+   final bool isLoading;
+   final List<Widget>? actions;
+@@ -88,6 +90,7 @@ class Scaffold extends StatefulWidget {
+     this.backgroundColor,
+     this.title,
+     this.titleWidget,
++    this.sessionDrawer = false,
+     this.titleMenuItems = const [],
+     this.actions,
+     this.backAction,
+@@ -518,6 +521,17 @@ class ScaffoldState extends State<Scaffold>
+     }
+     final route = ModalRoute.of(context);
+     if (route?.impliesAppBarDismissal != true) {
++      if (dshaEmbedded && widget.sessionDrawer) {
++        return AppBarActionButton(data: IconButtonData(
++          tooltip: '会话列表',
++          glyph: const Glyph([
++            GlyphPolyline([GlyphVertex(4, 6), GlyphVertex(20, 6)]),
++            GlyphPolyline([GlyphVertex(4, 12), GlyphVertex(16, 12)]),
++            GlyphPolyline([GlyphVertex(4, 18), GlyphVertex(20, 18)]),
++          ]),
++          onPressed: () => dshaAgentChannel.invokeMethod<void>('openSessionDrawer'),
++        ));
++      }
+       return null;
+     }
+     return _buildPopButton(
+@@ -784,7 +798,7 @@ class ScaffoldState extends State<Scaffold>
+               ? null
+               : underField(searchLeading, _leadingUnderSearch),
+           // The leading slot already trails its button by a margin.
+-          titleSpacing: leading == null ? null : 0,
++          titleSpacing: leading == null ? null : (dshaEmbedded && widget.sessionDrawer ? 8 : 0),
+           title: hidesBar
+               ? null
+               : underField(
+diff --git a/lib/views/dashboard/dashboard.dart b/lib/views/dashboard/dashboard.dart
+index 55d2c9b..955805d 100644
+--- a/lib/views/dashboard/dashboard.dart
++++ b/lib/views/dashboard/dashboard.dart
+@@ -63,6 +63,7 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
+       title: editing
+           ? appLocalizations.editDashboard
+           : appLocalizations.dashboard,
++      sessionDrawer: !editing,
+       actions: [
+         if (!editable) const UpdateStatusButton(),
+         if (!editing && coreLib == null) const CoreStatusButton(),
 diff --git a/lib/views/dsha_agent.dart b/lib/views/dsha_agent.dart
 new file mode 100644
 index 0000000..555ba89
@@ -1470,8 +1594,32 @@ index 0000000..555ba89
 +    );
 +  }
 +}
+diff --git a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
+index 4addd38..c91a2bb 100644
+--- a/lib/views/profiles/profiles.dart
++++ b/lib/views/profiles/profiles.dart
+@@ -104,6 +104,7 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
+         return Scaffold(
+           isLoading: isLoading,
+           title: appLocalizations.profiles,
++          sessionDrawer: !picker,
+           iconActions: picker ? const [] : _buildActions(state.profiles),
+           actions: state.profiles.isEmpty || picker
+               ? null
+diff --git a/lib/views/proxies/proxies.dart b/lib/views/proxies/proxies.dart
+index 361107e..0892f27 100644
+--- a/lib/views/proxies/proxies.dart
++++ b/lib/views/proxies/proxies.dart
+@@ -173,6 +173,7 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
+       ],
+       menuItems: picker ? const [] : _buildMenuItems(context, style),
+       title: context.appLocalizations.proxies,
++      sessionDrawer: !picker,
+       searchState: AppBarSearchState(onSearch: _onSearch),
+       body: switch (style.type) {
+         ProxiesType.tab => _tabView,
 diff --git a/lib/views/tools.dart b/lib/views/tools.dart
-index ae786fb..f5e97e7 100644
+index ae786fb..e7479c1 100644
 --- a/lib/views/tools.dart
 +++ b/lib/views/tools.dart
 @@ -14,6 +14,8 @@ import 'package:flutter/widgets.dart';
@@ -1496,11 +1644,19 @@ index ae786fb..f5e97e7 100644
        ],
      );
    }
+@@ -83,6 +91,7 @@ class _ToolViewState extends ConsumerState<ToolsView> {
+     ];
+     return Scaffold(
+       title: context.appLocalizations.tools,
++      sessionDrawer: true,
+       body: Builder(
+         builder: (context) => PrismListView(
+           key: toolsStoreKey,
 diff --git a/plugins/rust_api/hook/build.dart b/plugins/rust_api/hook/build.dart
-index 9780ef0..6dfa885 100644
+index 9780ef0..3a84d68 100644
 --- a/plugins/rust_api/hook/build.dart
 +++ b/plugins/rust_api/hook/build.dart
-@@ -28,12 +28,53 @@ Map<String, String> _bindgenEnvironment(BuildInput input) {
+@@ -28,12 +28,45 @@ Map<String, String> _bindgenEnvironment(BuildInput input) {
      return const {};
    }
    final llvmRoot = File.fromUri(compiler).parent.parent;
@@ -1534,15 +1690,7 @@ index 9780ef0..6dfa885 100644
 +        (_, value) =>
 +            '$value -resource-dir="${resources.single.path.replaceAll(r'\', '/')}"',
 +      );
-+      final profile = Platform.environment['USERPROFILE'];
-+      if (profile == null || profile.isEmpty) {
-+        throw StateError('Cannot remap Rust build paths without USERPROFILE');
-+      }
-+      return {
-+        ...environment,
-+        'LIBCLANG_PATH': directory,
-+        'CARGO_ENCODED_RUSTFLAGS': '--remap-path-prefix=$profile=/dsha/user',
-+      };
++      return {...environment, 'LIBCLANG_PATH': directory};
 +    }
 +  }
    for (final name in const ['lib', 'lib64']) {
@@ -1660,6 +1808,48 @@ index 0000000..e4003f8
 +    },
 +  );
 +}
+diff --git a/test/common/dsha_theme_test.dart b/test/common/dsha_theme_test.dart
+new file mode 100644
+index 0000000..def4731
+--- /dev/null
++++ b/test/common/dsha_theme_test.dart
+@@ -0,0 +1,36 @@
++import 'package:fl_clash/common/dsha_theme.dart';
++import 'package:fl_clash/ui/ui.dart';
++import 'package:flutter/widgets.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  test(
++    'embedded light controls use DSHA colors and retain the white canvas',
++    () {
++      final original = seededColorScheme(
++        seedColor: const Color(0xFF4367FF),
++        brightness: Brightness.light,
++      );
++      final result = embeddedChatColorScheme(original, embedded: true);
++      expect(result.surfaceContainer, const Color(0xFFF0F1F5));
++      expect(result.surface, const Color(0xFFFFFFFF));
++      expect(result.surfaceBright, const Color(0xFFF5F6FA));
++      expect(result.primary, const Color(0xFF4367FF));
++      expect(result.onPrimary, const Color(0xFFFFFFFF));
++      expect(result.onSurface, const Color(0xFF242733));
++      expect(result.onSurfaceVariant, const Color(0xFF6F7483));
++      expect(result.error, original.error);
++      expect(
++        embeddedChatColorScheme(original, embedded: false),
++        same(original),
++      );
++    },
++  );
++  test('embedded dark pages retain the dark surface hierarchy', () {
++    final original = seededColorScheme(
++      seedColor: const Color(0xFF4367FF),
++      brightness: Brightness.dark,
++    );
++    expect(embeddedChatColorScheme(original, embedded: true), same(original));
++  });
++}
 diff --git a/test/lint/dynamic_message_key_test.dart b/test/lint/dynamic_message_key_test.dart
 index e5fd72f..c7786a5 100644
 --- a/test/lint/dynamic_message_key_test.dart
@@ -1760,3 +1950,32 @@ index 0000000..5b2b2d0
 +    },
 +  );
 +}
+diff --git a/lib/views/dashboard/style.dart b/lib/views/dashboard/style.dart
+index 23f7f20..e7f203f 100644
+--- a/lib/views/dashboard/style.dart
++++ b/lib/views/dashboard/style.dart
+@@ -23,6 +23,9 @@ class DashboardColors {
+   factory DashboardColors.of(BuildContext context) {
+     final colorScheme = context.colorScheme;
+     final card = SurfaceLevel.card.colorOf(colorScheme);
++    final embeddedLight =
++        const bool.fromEnvironment('DSHA_EMBEDDED') &&
++        colorScheme.brightness == Brightness.light;
+     return DashboardColors._(
+       page: SurfaceLevel.page.colorOf(colorScheme),
+       card: card,
+@@ -35,8 +38,12 @@ class DashboardColors {
+         card,
+       ),
+       ok: colorScheme.success,
+-      okContainer: colorScheme.successContainer,
+-      onOkContainer: colorScheme.onSuccessContainer,
++      okContainer: embeddedLight
++          ? const Color(0xFFDDEFE5)
++          : colorScheme.successContainer,
++      onOkContainer: embeddedLight
++          ? const Color(0xFF236747)
++          : colorScheme.onSuccessContainer,
+       warn: colorScheme.warning,
+       warnContainer: colorScheme.warningContainer,
+       onWarnContainer: colorScheme.onWarningContainer,

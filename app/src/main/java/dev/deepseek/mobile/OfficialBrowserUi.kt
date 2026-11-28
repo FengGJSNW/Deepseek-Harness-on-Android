@@ -144,7 +144,7 @@ internal fun OfficialBrowserWorkspace(conversation: Conversation, requested: Str
         FadingHeaderLayout(
             height = LocalWorkspaceTopInset.current + 56.dp,
             sharedTop = LocalWorkspaceTopInset.current,
-            color = androidx.compose.ui.graphics.Color.White,
+            color = MaterialTheme.colorScheme.background,
             header = {
                 Column {
                     Spacer(Modifier.height(LocalWorkspaceTopInset.current))

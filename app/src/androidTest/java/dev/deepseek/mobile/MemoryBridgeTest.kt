@@ -127,7 +127,8 @@ class MemoryBridgeTest : TestCase() {
             val context =
                 rpc("memory_context", JSONObject().put("sessionId", task.sessionId))
                     .getJSONObject("value")
-            assertEquals("项目记忆只属于冻结项目", context.getJSONObject("project").getString("text"))
+            assertEquals("项目记忆只属于冻结项目", context.getJSONObject("project").getString("summary"))
+            assertFalse(context.getJSONObject("project").has("text"))
             assertFalse(
                 rpc("memory_context", JSONObject().put("sessionId", AssistantState.current.id))
                     .getBoolean("ok"),

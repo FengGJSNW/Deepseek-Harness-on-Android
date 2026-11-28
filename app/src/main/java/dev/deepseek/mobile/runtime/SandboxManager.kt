@@ -41,6 +41,7 @@ internal data class SandboxRecord(
     val diagnostics: String = "",
     val deleting: Boolean = false,
     val preset: SandboxPreset = SandboxPreset.defaults(base),
+    val publicDnsFallback: Boolean = false,
 ) {
     val scope
         get() = WorkspaceScope("sandbox", id)
@@ -63,6 +64,7 @@ internal data class SandboxRecord(
             .put("sessions", JSONArray(sessionGrants.toList()))
             .put("denied", JSONArray(sessionDenials.toList()))
             .put("internet", internet)
+            .put("publicDnsFallback", publicDnsFallback)
             .put("diagnostics", diagnostics)
             .put("deleting", deleting)
             .put("preset", preset.json())
@@ -84,6 +86,7 @@ internal data class SandboxRecord(
                 j.optString("diagnostics"),
                 j.optBoolean("deleting"),
                 SandboxPreset.from(j.optJSONObject("preset"), RuntimeKind.of(j.getString("base"))),
+                j.optBoolean("publicDnsFallback", false),
             )
     }
 }
@@ -97,10 +100,9 @@ internal class SandboxManager private constructor(private val context: Context) 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _records = MutableStateFlow(read())
     val records = _records.asStateFlow()
-    private val _operations = MutableStateFlow<Map<String, String>>(emptyMap())
-    val operations = _operations.asStateFlow()
-    private val _errors = MutableStateFlow<Map<String, String>>(emptyMap())
-    val errors = _errors.asStateFlow()
+    private val operationJobs = SandboxOperationJobs(scope)
+    val operations = operationJobs.operations
+    val errors = operationJobs.errors
     private val leases = mutableMapOf<String, MutableSet<Job>>()
     private val connections = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     val activeConnections = connections.asStateFlow()
@@ -127,6 +129,13 @@ internal class SandboxManager private constructor(private val context: Context) 
 
     fun describe(record: SandboxRecord, task: PhoneTask): JSONObject {
         val runtime = HarnessCoordinator.get(context).runtimes.info(record.scope)
+        val networkAllowed = HarnessCoordinator.get(context).runtimes.networkAllowed(record.scope)
+        val networkHint = when {
+            !record.internet -> "互联网访问已关闭，可在 Sandbox 设置中启用。"
+            !networkAllowed -> "当前授权会话的网络权限限制了这个 Sandbox。"
+            !record.publicDnsFallback -> "使用系统 DNS；如果系统只返回代理合成地址，可在 Sandbox 设置中启用公网解析。"
+            else -> "仅当系统返回代理合成 IPv4 时，才向 Google Public DNS 查询公网地址。"
+        }
         return JSONObject()
             .put("id", record.id)
             .put("name", record.name)
@@ -134,6 +143,9 @@ internal class SandboxManager private constructor(private val context: Context) 
             .put("phase", runtime.phase)
             .put("detail", runtime.detail)
             .put("workspace", "/workspace")
+            .put("internetEnabled", networkAllowed)
+            .put("publicDnsFallback", record.publicDnsFallback)
+            .put("networkHint", networkHint)
             .put(
                 "disks",
                 JSONArray(
@@ -239,7 +251,9 @@ internal class SandboxManager private constructor(private val context: Context) 
             AssistantState.sessions.firstOrNull { it.id == task.sessionId } ?: error("会话已删除")
         check(task.acceptsSandbox(id)) { "此 Sandbox 不在本任务获准访问的范围内" }
         check(record.allows(session.id, session.projectId)) { "当前会话没有此 Sandbox 的使用授权" }
-        check(_operations.value[id] !in setOf("停止中", "重启中", "删除中")) { "Sandbox 正在切换状态" }
+        check(operations.value[id] !in setOf("启动中", "取消中", "停止中", "重启中", "删除中")) {
+            "Sandbox 正在切换状态"
+        }
         return record
     }
 
@@ -269,25 +283,14 @@ internal class SandboxManager private constructor(private val context: Context) 
     }
 
     private fun operate(id: String, label: String, block: suspend (SandboxRecord) -> Unit) {
-        val record =
-            synchronized(lock) {
-                if (id in _operations.value) return
-                val record = get(id) ?: return
-                _operations.value += id to label
-                _errors.value -= id
-                if (label in setOf("停止中", "重启中", "删除中")) cancelLeases(id)
-                record
-            }
-        scope.launch {
-            try {
-                block(record)
-            } catch (error: Exception) {
-                _errors.value += id to (error.message ?: "操作失败")
-            } finally {
-                _operations.value -= id
-            }
+        val record = get(id) ?: return
+        operationJobs.launch(id, label) {
+            if (label in setOf("停止中", "重启中", "删除中")) synchronized(lock) { cancelLeases(id) }
+            block(record)
         }
     }
+
+    fun cancelPreparation(id: String) = operationJobs.cancelPreparation(id)
 
     fun start(id: String) =
         operate(id, "启动中") { record ->
@@ -305,6 +308,7 @@ internal class SandboxManager private constructor(private val context: Context) 
         operate(id, "重启中") { record ->
             val runtimes = HarnessCoordinator.get(context).runtimes
             runtimes.stopManaged(record.scope)
+            operationJobs.preparing(record.id)
             val result = runtimes.startManaged(record)
             change(id) { it.copy(diagnostics = result) }
         }

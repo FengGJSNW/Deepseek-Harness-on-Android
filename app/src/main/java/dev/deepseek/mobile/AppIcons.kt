@@ -127,6 +127,16 @@ object AppIcons {
     val Reset by lazy { icon("Reset", "M4 8V3M4 8H9M4 8A8 8 0 1 1 4 17") }
     val ChevronRight by lazy { icon("ChevronRight", "M9 5L16 12L9 19") }
     val Add by lazy { icon("Add", "M12 4V20M4 12H20") }
+    val Emoji by lazy {
+        icon(
+            "Emoji",
+            "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12ZM8 9H8.1M16 9H16.1M7.5 13H16.5Q15.5 17 12 17Q8.5 17 7.5 13Z",
+        )
+    }
+    val Heart by lazy { icon("Heart", "M12 20L4 12Q0 7 4 4Q8 1 12 6Q16 1 20 4Q24 7 20 12Z") }
+    val Backspace by lazy {
+        icon("Backspace", "M9 5H20Q22 5 22 7V17Q22 19 20 19H9L2 12ZM12 9L18 15M18 9L12 15")
+    }
     val ArrowBack by lazy { icon("ArrowBack", "M11 5L4 12L11 19M4 12H20") }
     val ArrowUpward by lazy { icon("ArrowUpward", "M5 11L12 4L19 11M12 4V20") }
     val Menu by lazy { icon("Menu", "M4 6H20M4 12H16M4 18H20") }
@@ -206,6 +216,14 @@ object AppIcons {
         icon(
             "Settings",
             "M9.245 5.348L10.503 4.957L10.664 2.493L13.336 2.493L13.497 4.957L14.755 5.348L14.755 5.348L15.921 5.962L17.777 4.333L19.667 6.223L18.038 8.079L18.652 9.245L18.652 9.245L19.043 10.503L21.507 10.664L21.507 13.336L19.043 13.497L18.652 14.755L18.652 14.755L18.038 15.921L19.667 17.777L17.777 19.667L15.921 18.038L14.755 18.652L14.755 18.652L13.497 19.043L13.336 21.507L10.664 21.507L10.503 19.043L9.245 18.652L9.245 18.652L8.079 18.038L6.223 19.667L4.333 17.777L5.962 15.921L5.348 14.755L5.348 14.755L4.957 13.497L2.493 13.336L2.493 10.664L4.957 10.503L5.348 9.245L5.348 9.245L5.962 8.079L4.333 6.223L6.223 4.333L8.079 5.962L9.245 5.348ZM15.1 12A3.1 3.1 0 1 1 8.9 12A3.1 3.1 0 1 1 15.1 12Z",
+        )
+    }
+    val PersonalData by lazy { icon("PersonalData", "M3 5V20H21M7 15V11M12 15V5M17 15V9") }
+    val Fullscreen by lazy { icon("Fullscreen", "M9 4H4V9M15 4H20V9M20 15V20H15M9 20H4V15") }
+    val Toolbox by lazy {
+        icon(
+            "Toolbox",
+            "M8 7V5.8Q8 4 10 4H14Q16 4 16 5.8V7M4.8 7H19.2Q21 7 21 9V17.8Q21 20 18.8 20H5.2Q3 20 3 17.8V9Q3 7 4.8 7ZM3.5 11Q7 13 10.2 13M13.8 13Q17 13 20.5 11M10.3 11.8H13.7V15H10.3Z",
         )
     }
     val Check by lazy { icon("Check", "M4 12L9 17L20 6") }

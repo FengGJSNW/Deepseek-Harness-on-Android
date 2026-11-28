@@ -26,7 +26,6 @@ internal fun PhoneTask.reviewTitle(): String =
         else -> "Agent 需要你的回复"
     }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun QuestionCard(task: PhoneTask, modifier: Modifier = Modifier) {
     val title = task.reviewTitle()
@@ -99,35 +98,31 @@ internal fun QuestionCard(task: PhoneTask, modifier: Modifier = Modifier) {
                 }
             }
             if (!task.approval)
-                OutlinedTextField(
-                    answer,
-                    { answer = it.take(3000) },
-                    placeholder = { Text("输入回复") },
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 3,
-                    shape = ContinuousShape(12.dp),
-                    visualTransformation = UprightSymbols.transformation,
-                )
-            FlowRow(
+                DshaInputField("回复", answer, { answer = it.take(3000) }, lines = 2, maxLines = 3)
+            Column(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+                horizontalAlignment = Alignment.End,
             ) {
-                DshaTextButton(
-                    onClick = {
-                        val service = AgentService.current
-                        when {
-                            task.terminalApproval -> service?.answerTerminal("deny")
-                            task.approval -> service?.denyCurrentApproval()
-                            else -> service?.stopTask()
-                        }
-                    },
-                ) {
-                    Text(if (task.approval) "拒绝" else "中断任务")
-                }
-                if (task.terminalApproval)
-                    DshaTextButton(onClick = { AgentService.current?.answerTerminal("similar") }) {
-                        Text("允许类似命令")
+                DshaActionRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    DshaTonalButton(
+                        onClick = {
+                            val service = AgentService.current
+                            when {
+                                task.terminalApproval -> service?.answerTerminal("deny")
+                                task.approval -> service?.denyCurrentApproval()
+                                else -> service?.stopTask()
+                            }
+                        },
+                    ) {
+                        DshaButtonLabel(if (task.approval) "拒绝" else "中断任务")
                     }
+                    if (task.terminalApproval && task.terminalSimilarAllowed)
+                        DshaTonalButton(
+                            onClick = { AgentService.current?.answerTerminal("similar") },
+                        ) {
+                            DshaButtonLabel("允许类似命令")
+                        }
+                }
                 DshaButton(
                     enabled = task.approval || answer.isNotBlank(),
                     onClick = {
@@ -138,7 +133,7 @@ internal fun QuestionCard(task: PhoneTask, modifier: Modifier = Modifier) {
                         }
                     },
                 ) {
-                    Text(
+                    DshaButtonLabel(
                         when {
                             task.terminalApproval -> "允许本次命令"
                             task.approval -> "允许这次操作"

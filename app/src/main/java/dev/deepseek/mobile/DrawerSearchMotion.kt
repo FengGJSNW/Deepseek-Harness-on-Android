@@ -104,17 +104,30 @@ internal class DrawerSearchMotion {
 
     private var velocity = 0f
     private var growthSettled = true
+    private var generation = 0
+
+    /** The drawer is leaving; its search anchor must not remain in the app-level overlay. */
+    fun dismissForNavigation() {
+        generation++
+        retained = false
+        frame = SearchMotionFrame()
+        velocity = 0f
+        growthSettled = true
+    }
 
     suspend fun move(open: Boolean) {
         if (!open && !retained) return
+        val run = ++generation
         retained = true
         val flight = DrawerSearchFlight(open, frame, velocity, growthSettled)
         runPrismClock { t ->
+            if (run != generation) return@runPrismClock true
             frame = flight.at(t)
             velocity = flight.velocity(t)
             growthSettled = flight.settled(t)
             flight.done(t)
         }
+        if (run != generation) return
         frame = if (open) SearchMotionFrame.Open else SearchMotionFrame()
         velocity = 0f
         growthSettled = true

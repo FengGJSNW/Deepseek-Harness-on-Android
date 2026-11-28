@@ -120,15 +120,15 @@ internal fun DevicePermissionPrompt() {
     WhaleSheet("开启${request.label}？", "使用已连接的 ${request.level.title} 为本应用开启这项权限。", { close() }) {
         if (failure.isNotBlank())
             Text(failure, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            DshaTextButton(
+        DshaActionRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DshaTonalButton(
                 enabled = !running,
                 onClick = {
                     close()
                     request.manual()
                 },
             ) {
-                Text("手动开启")
+                DshaButtonLabel("手动开启")
             }
             DshaButton(
                 enabled = !running,
@@ -158,7 +158,7 @@ internal fun DevicePermissionPrompt() {
                     }
                 },
             ) {
-                Text(if (running) "开启中…" else "允许自动开启")
+                DshaButtonLabel(if (running) "开启中…" else "允许自动开启")
             }
         }
     }

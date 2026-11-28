@@ -292,7 +292,7 @@ class PhaseNineTest {
     }
 
     @Test
-    fun compactModelIslandAndRecedingParentKeepIndependentSettings() {
+    fun compactModelIslandShowsOnlyTheMainModel() {
         ready()
         ui.onNodeWithContentDescription("模型与思考设置").performClick()
         assertPopupInsideScreen()
@@ -302,37 +302,7 @@ class PhaseNineTest {
             height >= with(ui.density) { 80.dp.toPx() } &&
                 height <= with(ui.density) { 106.dp.toPx() },
         )
-        val rootTop =
-            popupTop() + ui.onNodeWithTag("reasoning-panel").fetchSemanticsNode().boundsInRoot.top
-        TestSnapshots.capture(ui, "v072-model")
-        ui.onNodeWithContentDescription("子智能体模型与强度").performClick()
-        ui.onNodeWithTag("child-model-panel").assertIsDisplayed()
-        val receded =
-            popupTop() + ui.onNodeWithTag("reasoning-panel").fetchSemanticsNode().boundsInRoot.top
-        TestSnapshots.capture(ui, "v072-child-model")
-        java.io
-            .File(ui.activity.filesDir, "v072-model-layout.json")
-            .writeText(
-                org.json
-                    .JSONObject()
-                    .put("heightDp", height / ui.density.density)
-                    .put("beforeY", rootTop)
-                    .put("afterY", receded)
-                    .toString(2),
-            )
-        assertTrue(
-            "Parent island must move above the child",
-            receded < rootTop - with(ui.density) { 5.dp.toPx() },
-        )
-        ui.onNodeWithTag("reasoning-slider").performSemanticsAction(
-            androidx.compose.ui.semantics.SemanticsActions.SetProgress,
-        ) {
-            it(1f)
-        }
-        assertEquals("high", AssistantState.current.childEffort)
-        assertEquals("low", AssistantState.current.effort)
-        TestSnapshots.capture(ui, "v072-child-model")
-        ui.onNodeWithContentDescription("返回主智能体设置").performClick()
+        ui.onNodeWithContentDescription("子智能体模型与强度").assertDoesNotExist()
         ui.onNodeWithTag("effort-title").assertTextEquals("Low")
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
             .sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)

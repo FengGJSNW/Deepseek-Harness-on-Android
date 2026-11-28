@@ -17,7 +17,10 @@ import java.io.FileNotFoundException
  */
 class AttachmentDocuments : DocumentsProvider() {
     private val store
-        get() = AttachmentStore(context!!)
+        get(): AttachmentStore {
+            if (!BackupStartup.ready) throw FileNotFoundException("本机备份正在检查或恢复，请稍后重试")
+            return AttachmentStore(context!!)
+        }
 
     companion object {
         private const val ROOT_ID = "attachments"

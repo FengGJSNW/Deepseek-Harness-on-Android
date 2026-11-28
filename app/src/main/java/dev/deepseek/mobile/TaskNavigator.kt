@@ -156,8 +156,12 @@ internal fun TaskNavigator(
                             fontSize = 10.sp,
                             color = WhaleMuted,
                         )
-                        IconButton(onClick = { preview = -1 }, modifier = Modifier.size(28.dp)) {
-                            Icon(AppIcons.Close, "关闭任务预览", Modifier.size(14.dp), tint = WhaleMuted)
+                        DshaIconButton(
+                            label = "关闭任务预览",
+                            onClick = { preview = -1 },
+                            size = 44.dp,
+                        ) {
+                            Icon(AppIcons.Close, null, Modifier.size(14.dp), tint = WhaleMuted)
                         }
                     }
                     Text(
@@ -191,7 +195,7 @@ internal fun TaskNavigator(
                         },
                         modifier = Modifier.testTag("task-navigation-jump"),
                     ) {
-                        Text("跳转到此任务", fontSize = 12.sp)
+                        DshaButtonLabel("跳转到此任务", fontSize = 12.sp)
                     }
                 }
             }

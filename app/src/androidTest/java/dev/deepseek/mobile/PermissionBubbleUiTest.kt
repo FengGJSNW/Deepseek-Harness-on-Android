@@ -47,6 +47,7 @@ class PermissionBubbleUiTest {
             }
             AgentService.current!!.terminal.connections.disconnect(false)
         }
+        ui.revealComposerTool("toolbar-Terminal")
         ui.onNodeWithTag("toolbar-Terminal", useUnmergedTree = true).performClick()
         ui.onNodeWithText("应用用户").assertIsDisplayed().performClick()
         ui.runOnIdle { assertEquals("app", AssistantState.current.terminalLevel) }

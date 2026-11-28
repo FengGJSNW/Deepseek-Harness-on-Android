@@ -12,12 +12,28 @@ import androidx.compose.ui.unit.sp
 import dev.deepseek.mobile.terminal.*
 import kotlinx.coroutines.*
 
-internal fun selectTerminalLevel(conversation: Conversation, level: TerminalLevel) {
+internal fun selectTerminalLevel(
+    context: android.content.Context,
+    conversation: Conversation,
+    level: TerminalLevel,
+) {
+    val selected =
+        try {
+            PhoneTerminalPolicy(context).select(conversation.id, conversation.terminalLevel, level)
+        } catch (error: Exception) {
+            android.widget.Toast.makeText(
+                    context,
+                    error.message ?: "终端策略保存失败",
+                    android.widget.Toast.LENGTH_LONG,
+                )
+                .show()
+            return
+        }
     conversation.terminalEnabled = true
-    conversation.terminalLevel = level.key
+    conversation.terminalLevel = selected.key
     AssistantState.persist()
     val connections = AgentService.current?.terminal?.connections ?: return
-    when (level) {
+    when (selected) {
         TerminalLevel.SHELL -> connections.connectShell()
         TerminalLevel.ROOT,
         TerminalLevel.ROOT_GUARDED -> connections.connectRoot()
@@ -25,7 +41,6 @@ internal fun selectTerminalLevel(conversation: Conversation, level: TerminalLeve
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TerminalConnectionPanel(level: TerminalLevel, connections: TerminalConnections) {
     val context = LocalContext.current
@@ -34,6 +49,25 @@ internal fun TerminalConnectionPanel(level: TerminalLevel, connections: Terminal
     val jobs = rememberCoroutineScope()
     var probeText by remember(level) { mutableStateOf("") }
     var probing by remember(level) { mutableStateOf(false) }
+    var confirmConnection by remember(level) { mutableStateOf(false) }
+    if (confirmConnection)
+        WhaleSheet(
+            if (root) "授权 ROOT 连接？" else "授权 Shizuku 连接？",
+            "允许 DSHA 向系统提供程序请求并验证此身份。会话工具的执行范围仍由执行策略控制。",
+            { confirmConnection = false },
+        ) {
+            DshaActionRow {
+                DshaTonalButton(onClick = { confirmConnection = false }) { DshaButtonLabel("取消") }
+                DshaButton(
+                    onClick = {
+                        confirmConnection = false
+                        if (root) connections.connectRoot() else connections.connectShell()
+                    },
+                ) {
+                    DshaButtonLabel("继续授权")
+                }
+            }
+        }
     Column(Modifier.fillMaxWidth().padding(top = 14.dp).testTag("terminal-connection")) {
         SettingsStatusCard(
             terminalIcon(level.key),
@@ -46,25 +80,32 @@ internal fun TerminalConnectionPanel(level: TerminalLevel, connections: Terminal
             tint = if (state.ready) WhaleBlue else WhaleMuted,
             announce = true,
         )
+        if (level == TerminalLevel.ROOT_GUARDED)
+            Text(
+                "此会话保留历史 ROOT 隔离策略：独立命名空间、工作区外只读。切到 APP 或 Shell 后再选 ROOT 仍保留；授权成功不代表隔离可用。",
+                Modifier.padding(top = 8.dp),
+                fontSize = 12.sp,
+                color = WhaleMuted,
+            )
         if (state.ready && level == TerminalLevel.ROOT_GUARDED && !state.guardAvailable)
             Text(
-                "本内核缺少隔离条件，受限 Root 无法执行。",
+                "本内核缺少历史 ROOT 配置要求的隔离条件，命令不会执行。",
                 Modifier.padding(top = 8.dp),
                 fontSize = 12.sp,
                 color = WhaleMuted,
             )
         if (!state.ready)
             DshaButton(
-                onClick = { if (root) connections.connectRoot() else connections.connectShell() },
+                onClick = { confirmConnection = true },
                 enabled = !state.pending,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             ) {
-                Text(if (root) "连接并验证 Root" else "连接并验证 Shizuku")
+                DshaButtonLabel(if (root) "连接并验证 ROOT" else "连接并验证 Shizuku")
             }
-        FlowRow {
-            DshaTextButton(onClick = { connections.refresh() }) { Text("检查连接", fontSize = 12.sp) }
+        DshaActionRow(Modifier.padding(top = 8.dp)) {
+            DshaTonalButton(onClick = { connections.refresh() }) { DshaButtonLabel("检查连接") }
             if (!root)
-                DshaTextButton(
+                DshaTonalButton(
                     onClick = {
                         runCatching {
                             val intent =
@@ -76,15 +117,15 @@ internal fun TerminalConnectionPanel(level: TerminalLevel, connections: Terminal
                             .onFailure { AgentService.current?.toast(it.message.orEmpty()) }
                     },
                 ) {
-                    Text("打开 Shizuku", fontSize = 12.sp)
+                    DshaButtonLabel("打开 Shizuku")
                 }
             if (state.ready || state.pending)
-                DshaTextButton(onClick = { connections.disconnect(root) }) {
-                    Text("断开", fontSize = 12.sp)
+                DshaTonalButton(onClick = { connections.disconnect(root) }) {
+                    DshaButtonLabel("断开")
                 }
         }
         if (state.ready) {
-            DshaTextButton(
+            DshaTonalButton(
                 onClick = {
                     probing = true
                     jobs.launch {
@@ -106,7 +147,7 @@ internal fun TerminalConnectionPanel(level: TerminalLevel, connections: Terminal
                                     "检测到程序：${programs.ifEmpty { "无" }}" +
                                         (proof.optJSONObject("probe")?.let {
                                             "\nexit ${it.optInt("exitCode")}\n${it.optString("output")}"
-                                        } ?: "\n未运行命令；受限 Root 需要先满足隔离条件。")
+                                        } ?: "\n未运行命令；ROOT 诊断需要先满足隔离条件。")
                             }
                             .onFailure { probeText = it.message.orEmpty() }
                         probing = false
@@ -114,7 +155,7 @@ internal fun TerminalConnectionPanel(level: TerminalLevel, connections: Terminal
                 },
                 enabled = !probing,
             ) {
-                Text(if (probing) "诊断中…" else "只读身份诊断", fontSize = 12.sp)
+                DshaButtonLabel(if (probing) "诊断中…" else "只读身份诊断")
             }
         }
         if (probeText.isNotBlank())

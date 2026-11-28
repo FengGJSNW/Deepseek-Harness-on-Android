@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -45,6 +47,7 @@ class ContentScrollTest {
                         Surface(color = Color.White) {
                             Column(
                                 Modifier.fillMaxSize()
+                                    .testTag("content-scroll")
                                     .verticalScroll(rememberScrollState())
                                     .padding(20.dp),
                             ) {
@@ -81,13 +84,34 @@ class ContentScrollTest {
                     .maxValue() > 0,
             )
             ui.mainClock.autoAdvance = false
-            ui.onNodeWithTag(tag).performTouchInput { swipeLeft() }
+            val parentBefore =
+                ui.onNodeWithTag("content-scroll")
+                    .fetchSemanticsNode()
+                    .config[SemanticsProperties.VerticalScrollAxisRange]
+                    .value()
+            ui.onNodeWithTag(tag).performTouchInput {
+                val start = Offset(width * .8f, height * .45f)
+                down(start)
+                moveTo(start + Offset(-width * .45f, 0f), 100)
+                moveTo(start + Offset(-2f, 24f), 100)
+                moveTo(start + Offset(-width * .5f, 32f), 100)
+                up()
+            }
             ui.mainClock.advanceTimeBy(100)
             assertTrue(
                 horizontal
                     .fetchSemanticsNode()
                     .config[SemanticsProperties.HorizontalScrollAxisRange]
                     .value() > 0,
+            )
+            assertEquals(
+                "Vertical drift must not move the conversation",
+                parentBefore,
+                ui.onNodeWithTag("content-scroll")
+                    .fetchSemanticsNode()
+                    .config[SemanticsProperties.VerticalScrollAxisRange]
+                    .value(),
+                1f,
             )
             ui.onNodeWithTag(tag).performTouchInput { swipeUp() }
             ui.mainClock.advanceTimeBy(100)

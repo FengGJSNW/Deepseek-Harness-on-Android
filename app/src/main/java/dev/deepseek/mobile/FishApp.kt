@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -24,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** The conversation is a raised card that moves aside to reveal its session list. */
-@Composable fun FishApp() = FontEnvironment { FishAppContent() }
+@Composable fun FishApp() = FontEnvironment { GlassWindowContent { FishAppContent() } }
 
 @Composable
 private fun FishAppContent() {
@@ -43,31 +44,60 @@ private fun FishAppContent() {
         return
     }
     DisposableEffect(Unit) { onDispose { OfficialChatNavigation.dispose() } }
-    LaunchedEffect(state.appMode) {
-        if (state.appMode == "chat" && !OfficialChatNavigation.accessConfirmed)
-            OfficialChatNavigation.requestChat(context)
+    val modeTransition = rememberAppModeTransition(state.appMode)
+    val chatMode = modeTransition.displayed == "chat"
+    val chatScope = rememberCoroutineScope()
+    val roleChat = remember { RoleChatClient(context.applicationContext, chatScope) }
+    val systemDark = isSystemInDarkTheme()
+    val chatResumeRevision by roleChat.resumeRevision.collectAsState()
+    LaunchedEffect(chatMode, roleChat.service, roleChat.refreshTick, chatResumeRevision) {
+        if (chatMode)
+            runChatRefreshPolling(refresh = { roleChat.refresh() }, online = { roleChat.online })
     }
     val searchOverlay = remember { DrawerSearchController() }
     val searchProgress = rememberDrawerSearchProgress(searchOverlay)
     val sceneStates = rememberSaveableStateHolder()
-    LaunchedEffect(OfficialChatNavigation.accessConfirmed) {
-        if (!OfficialChatNavigation.accessConfirmed) sceneStates.removeState("official")
-    }
     var settings by rememberSaveable { mutableStateOf(false) }
     var settingsEntry by rememberSaveable { mutableStateOf("main") }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(MainActivity.drawerRequested.value) {
+        if (MainActivity.drawerRequested.value) {
+            WorkspaceState.hide()
+            drawerOpen = true
+            MainActivity.drawerRequested.value = false
+        }
+    }
+    LaunchedEffect(MainActivity.workRequested.value) {
+        MainActivity.workRequested.value?.let { id ->
+            if (state.sessions.any { it.id == id }) {
+                state.appMode = "work"
+                state.select(id)
+                drawerOpen = false
+                settings = false
+                WorkspaceState.hide()
+            }
+            MainActivity.workRequested.value = null
+        }
+    }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    LaunchedEffect(drawerOpen) { focusManager.clearFocus() }
-    LaunchedEffect(state.appMode, OfficialChatNavigation.accessConfirmed) {
-        if (state.appMode == "chat" && OfficialChatNavigation.accessConfirmed) {
-            settings = false
+    LaunchedEffect(drawerOpen, state.appMode) { focusManager.clearFocus() }
+    LaunchedEffect(MainActivity.chatRequested.value) {
+        MainActivity.chatRequested.value?.let { (service, room) ->
+            if (service == "local" || service in roleChat.endpoints) {
+                state.switchMode("chat")
+                roleChat.select(service)
+                roleChat.open(room)
+                settings = false
+                drawerOpen = false
+                WorkspaceState.hide()
+            }
+            MainActivity.chatRequested.value = null
         }
     }
     var retainedSettings by remember { mutableStateOf(false) }
     var settingsEntryFromWork by remember { mutableStateOf(false) }
     val motion = remember { Animatable(0f) }
     val workspaceOpen = WorkspaceState.visible
-    val official = state.appMode == "chat" && OfficialChatNavigation.accessConfirmed
     val workspaceMotion =
         animateFloatAsState(
             if (workspaceOpen) 1f else 0f,
@@ -96,12 +126,23 @@ private fun FishAppContent() {
         derivedStateOf { WorkspaceState.visible || workspaceMotion.value > .001f }
     }
     val showingSettings = (settings || retainedSettings) && !settingsEntryFromWork
+    val showingFlClash = showingSettings && settingsEntry == "flclash"
     val settingsFade =
         animateFloatAsState(
             if (showingSettings) 1f else 0f,
             tween(220),
             label = "settings-chrome-fade",
         )
+    val settingsFading by remember(settingsFade) { derivedStateOf { settingsFade.value < 1f } }
+    // The host needs only the settled/paused boundary, never each settings-fade frame.
+    val ambientMotionAllowed by
+        remember(cardAside, modeTransition, settingsFade, showingSettings) {
+            derivedStateOf {
+                !cardAside.value &&
+                    !modeTransition.chatFraction.isRunning &&
+                    settingsFade.value == (if (showingSettings) 1f else 0f)
+            }
+        }
     LaunchedEffect(drawerOpen, settings) {
         if (settings && settingsEntryFromWork) {
             motion.snapTo(1f)
@@ -120,7 +161,8 @@ private fun FishAppContent() {
         }
     }
     BackHandler(!workspaceOpen && (settings || drawerOpen)) {
-        if (settings) {
+        if (drawerOpen) drawerOpen = false
+        else if (settings) {
             retainedSettings = true
             settings = false
             drawerOpen = true
@@ -129,10 +171,23 @@ private fun FishAppContent() {
             drawerOpen = false
         }
     }
-    MaterialTheme(
-        colorScheme =
+    val darkSurface = showingSettings && systemDark
+    val darkSystemBars = darkSurface && !drawerOpen
+    DisposableEffect(hostView, darkSystemBars, showingFlClash) {
+        if (!showingFlClash)
+            MainActivity.current?.window?.let { window ->
+                androidx.core.view.WindowCompat.getInsetsController(window, hostView).apply {
+                    isAppearanceLightStatusBars = !darkSystemBars
+                    isAppearanceLightNavigationBars = !darkSystemBars
+                }
+            }
+        onDispose {}
+    }
+    val accent = WhaleBlue
+    val lightColors =
+        remember(accent) {
             lightColorScheme(
-                primary = WhaleBlue,
+                primary = accent,
                 onPrimary = Color.White,
                 background = Color.White,
                 surface = Color.White,
@@ -140,33 +195,48 @@ private fun FishAppContent() {
                 onSurfaceVariant = WhaleMuted,
                 outline = WhaleLine,
                 secondaryContainer = WhaleTint,
-            ),
-        shapes =
-            Shapes(
-                extraSmall = ContinuousShape(8.dp),
-                small = ContinuousShape(12.dp),
-                medium = ContinuousShape(18.dp),
-                large = ContinuousShape(24.dp),
-                extraLarge = ContinuousShape(30.dp),
-            ),
+            )
+        }
+    val darkColors = remember(accent) { darkColorScheme(primary = lerp(accent, Color.White, .38f)) }
+    // Keep MaterialTheme's static locals stable when only the drawer target changes.
+    val pageShapes = remember {
+        Shapes(
+            extraSmall = ContinuousShape(8.dp),
+            small = ContinuousShape(12.dp),
+            medium = ContinuousShape(18.dp),
+            large = ContinuousShape(24.dp),
+            extraLarge = ContinuousShape(30.dp),
+        )
+    }
+    MaterialTheme(
+        colorScheme = if (darkSurface) darkColors else lightColors,
+        shapes = pageShapes,
     ) {
+        val cardSettingsColor =
+            if (systemDark) MaterialTheme.colorScheme.surface else DshaSurface.page
         CompositionLocalProvider(
+            LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+            LocalRoleChat provides roleChat,
+            LocalAmbientMotionAllowed provides ambientMotionAllowed,
             LocalDrawerSearch provides searchOverlay,
             LocalSettingsNavigation provides
                 { destination ->
                     settingsEntry = destination
-                    retainedSettings = true
-                    settings = true
+                    retainedSettings = destination != "conversation"
+                    settings = destination != "conversation"
                     drawerOpen = false
                     WorkspaceState.hide()
                 },
         ) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().background(WhaleDrawer)) {
                 BoxWithConstraints(
                     Modifier.fillMaxSize()
+                        .inactiveIf(roleChat.panel in setOf("profile", "details", "role-model"))
                         .searchBackgroundBlur(searchProgress)
-                        .inactiveIf(searchOverlay.visible)
-                        .background(Color(0xFFF2F2F0)),
+                        .inactiveIf(
+                            searchOverlay.visible || modeTransition.displayed != state.appMode,
+                        )
+                        .background(WhaleDrawer),
                 ) {
                     val drawerWidth = this.maxWidth * .82f
                     val drawerPx = with(density) { drawerWidth.toPx() }
@@ -176,7 +246,6 @@ private fun FishAppContent() {
                     Box(
                         Modifier.width(drawerWidth)
                             .fillMaxHeight()
-                            .systemBarsPadding()
                             .layout { measurable, constraints ->
                                 val placeable = measurable.measure(constraints)
                                 layout(placeable.width, placeable.height) {
@@ -185,56 +254,93 @@ private fun FishAppContent() {
                             }
                             .inactiveIf(!drawerOpen),
                     ) {
-                        SessionDrawer(
-                            onSelect = {
-                                retainedSettings = false
-                                drawerOpen = false
-                            },
-                            onSettings = {
-                                settingsEntry = "main"
-                                retainedSettings = true
-                                settings = true
-                                drawerOpen = false
-                            },
-                            onFlClash = {
-                                dev.deepseek.mobile.proxy.FlClashRuntime.get(context).open()
-                            },
-                            onSandbox = {
-                                settingsEntry = "sandbox"
-                                retainedSettings = true
-                                settings = true
-                                drawerOpen = false
-                            },
-                        )
+                        // The drawer retains its light palette while a dark settings card moves.
+                        MaterialTheme(colorScheme = lightColors) {
+                            CompositionLocalProvider(LocalContentColor provides WhaleInk) {
+                                RetainedModeContent(modeTransition, Modifier.fillMaxSize()) {
+                                    mode,
+                                    _ ->
+                                    Box(
+                                        Modifier.fillMaxSize()
+                                            .then(
+                                                if (mode == "chat")
+                                                    Modifier.windowInsetsPadding(
+                                                        WindowInsets.safeDrawing.only(
+                                                            WindowInsetsSides.Horizontal,
+                                                        ),
+                                                    )
+                                                else Modifier.systemBarsPadding(),
+                                            ),
+                                    ) {
+                                        SessionDrawer(
+                                            chatMode = mode == "chat",
+                                            onSelect = {
+                                                settings = false
+                                                retainedSettings = false
+                                                drawerOpen = false
+                                            },
+                                            onSettings = {
+                                                settingsEntry = "main"
+                                                retainedSettings = true
+                                                settings = true
+                                                drawerOpen = false
+                                            },
+                                            onFlClash = {
+                                                settingsEntry = "flclash"
+                                                retainedSettings = true
+                                                settings = true
+                                                drawerOpen = false
+                                            },
+                                            onSandbox = {
+                                                settingsEntry = "sandbox"
+                                                retainedSettings = true
+                                                settings = true
+                                                drawerOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     Box(
                         Modifier.fillMaxSize()
                             .graphicsLayer {
                                 val progress = motion.value
                                 val raised = progress > .001f
-                                // Reuse the card's composited pixels while its transform changes.
-                                // Let normal chat rendering release the full-size buffer at rest.
-                                compositingStrategy =
-                                    if (drawerOpen || raised) CompositingStrategy.Offscreen
-                                    else CompositingStrategy.Auto
+                                // Keep a retained RenderNode without allocating a full-screen
+                                // offscreen texture
+                                // on the first drawer frame. Decorative background work is paused.
+                                compositingStrategy = CompositingStrategy.Auto
                                 translationX = drawerPx * progress
-                                scaleX = 1f - .025f * progress
-                                scaleY = 1f - .055f * progress
+                                // The retained page includes circular buttons and text.
+                                // Use one scale on both axes throughout the drawer animation.
+                                val pageScale = 1f - .055f * progress
+                                scaleX = pageScale
+                                scaleY = pageScale
                                 transformOrigin = TransformOrigin(0f, .5f)
                                 // Keep the outline and elevation stable while the layer moves.
-                                shadowElevation = if (raised) 10.dp.toPx() else 0f
+                                shadowElevation = 10.dp.toPx() * progress.coerceIn(0f, 1f)
                                 shape = conversationShape
                                 clip = raised
                                 ambientShadowColor = Color(0xFF4B5260)
                                 spotShadowColor = Color(0xFF4B5260)
                             }
-                            .background(lerp(Color.White, DshaSurface.page, settingsFade.value))
+                            .drawBehind {
+                                drawRect(
+                                    lerp(WhaleConversation, cardSettingsColor, settingsFade.value),
+                                )
+                            }
                             .testTag("conversation-card"),
                     ) {
                         Box(
                             Modifier.fillMaxSize()
                                 .onPlaced { chromeBackdrop.viewport = it }
-                                .chatBackdrop(chromeBackdrop, listOf(chatBackdrop)),
+                                .then(
+                                    if (showingFlClash) Modifier
+                                    else
+                                        Modifier.chatBackdrop(chromeBackdrop, listOf(chatBackdrop)),
+                                ),
                         ) {
                             Box(
                                 Modifier.fillMaxSize().graphicsLayer {
@@ -255,19 +361,36 @@ private fun FishAppContent() {
                                                     workspaceOpen ||
                                                     isSettings != showingSettings,
                                             )
-                                            .windowInsetsPadding(
-                                                if (!isSettings)
-                                                    WindowInsets.displayCutout.only(
-                                                        WindowInsetsSides.Horizontal,
-                                                    )
+                                            .then(
+                                                if (isSettings && settingsEntry == "flclash")
+                                                    Modifier
                                                 else
-                                                    WindowInsets.systemBars.union(
-                                                        WindowInsets.displayCutout,
-                                                    ),
-                                            )
-                                            .imePadding(),
+                                                    Modifier.windowInsetsPadding(
+                                                            if (isSettings)
+                                                                WindowInsets.systemBars
+                                                                    .union(
+                                                                        WindowInsets.displayCutout,
+                                                                    )
+                                                                    .only(
+                                                                        WindowInsetsSides
+                                                                            .Horizontal,
+                                                                    )
+                                                            else
+                                                                WindowInsets.displayCutout.only(
+                                                                    WindowInsetsSides.Horizontal,
+                                                                ),
+                                                        )
+                                                        .then(
+                                                            if (!isSettings && chatMode) Modifier
+                                                            else Modifier.imePadding(),
+                                                        ),
+                                            ),
                                     ) {
-                                        if (isSettings)
+                                        if (isSettings && settingsEntry == "flclash")
+                                            FlClashPane(drawerOpen, { motion.value <= .001f }) {
+                                                drawerOpen = true
+                                            }
+                                        else if (isSettings)
                                             SettingsScreen(
                                                 entry = settingsEntry,
                                                 openSandboxTerminal = { id ->
@@ -292,40 +415,58 @@ private fun FishAppContent() {
                                                     drawerOpen = false
                                                 },
                                             ) {
-                                                retainedSettings = true
-                                                settings = false
+                                                if (settingsEntry != "personal") {
+                                                    retainedSettings = true
+                                                    settings = false
+                                                }
                                                 drawerOpen = true
                                             }
                                         else
-                                            sceneStates.SaveableStateProvider(
-                                                if (official) "official"
-                                                else "work-${state.selectedId}",
-                                            ) {
-                                                if (official)
-                                                    OfficialChatScreen(cardAside, chatBackdrop)
-                                                else ConversationScreen(cardAside, chatBackdrop)
+                                            RetainedModeContent(
+                                                modeTransition,
+                                                Modifier.fillMaxSize(),
+                                            ) { mode, active ->
+                                                sceneStates.SaveableStateProvider(
+                                                    if (mode == "chat") "im-" + roleChat.service
+                                                    else "work-${state.selectedId}",
+                                                ) {
+                                                    if (mode == "chat")
+                                                        RoleChatScreen(
+                                                            active &&
+                                                                !drawerOpen &&
+                                                                !showingSettings,
+                                                        ) {
+                                                            drawerOpen = true
+                                                        }
+                                                    else
+                                                        ConversationScreen(
+                                                            cardAside,
+                                                            chatBackdrop,
+                                                            active,
+                                                        )
+                                                }
                                             }
                                     }
                                 }
-                                ReasoningBubble()
+                                if (!chatMode) ReasoningBubble()
                             }
-                            ConversationWorkspace(workspaceMotion)
+                            if (!chatMode) ConversationWorkspace(workspaceMotion)
                         }
-                        if (!showingSettings || workspaceChrome || settingsFade.value < 1f) {
-                            val title by
-                                remember(official) {
-                                    derivedStateOf {
-                                        if (official) OfficialChatNavigation.snapshot.title
-                                        else state.current.headerTitle
-                                    }
+                        if (
+                            "work" in modeTransition.visited &&
+                                (!showingSettings || workspaceChrome || settingsFading)
+                        ) {
+                            val title by remember {
+                                derivedStateOf {
+                                    state.current.headerTitle
                                 }
+                            }
                             ConversationTitleBar(
                                 title = title,
-                                usage = if (official) null else state.current.usage,
+                                usage = state.current.usage,
                                 navigationLabel =
                                     when {
                                         workspaceOpen -> "返回会话"
-                                        official -> "官方会话列表"
                                         else -> "会话列表"
                                     },
                                 onNavigate = {
@@ -333,12 +474,21 @@ private fun FishAppContent() {
                                 },
                                 workspaceMotion = workspaceMotion,
                                 workspaceOpen = workspaceOpen,
-                                fontWeight = if (official) null else FontWeight.Medium,
+                                fontWeight = FontWeight.Medium,
                                 modifier =
-                                    Modifier.inactiveIf(drawerOpen || showingSettings)
+                                    Modifier.inactiveIf(chatMode || drawerOpen || showingSettings)
                                         .graphicsLayer {
                                             alpha =
-                                                if (workspaceChrome) 1f else 1f - settingsFade.value
+                                                modeTransition.weight("work") *
+                                                    (if (workspaceChrome) 1f
+                                                    else 1f - settingsFade.value)
+                                        }
+                                        .layout { measurable, constraints ->
+                                            val title = measurable.measure(constraints)
+                                            layout(title.width, title.height) {
+                                                if (modeTransition.weight("work") > 0f)
+                                                    title.placeRelative(0, 0)
+                                            }
                                         },
                                 backdrop = chromeBackdrop,
                             )
@@ -366,7 +516,10 @@ private fun FishAppContent() {
                                         }
                                     },
                             )
-                        else if (!settings && !workspaceOpen)
+                        else if (
+                            (!settings || settingsEntry in setOf("personal", "flclash")) &&
+                                !workspaceOpen
+                        )
                             Box(
                                 Modifier.align(Alignment.CenterStart)
                                     .width(if (ExperienceSettings.taskNavigation) 8.dp else 18.dp)
@@ -392,12 +545,12 @@ private fun FishAppContent() {
                     }
                     val pending = state.running?.takeIf { it.question.isNotBlank() }
                     if (
-                        pending != null &&
+                        !chatMode &&
+                            pending != null &&
                             (workspaceOpen ||
                                 showingSettings ||
                                 drawerOpen ||
-                                state.selectedId != pending.sessionId ||
-                                (state.appMode == "chat" && OfficialChatNavigation.accessConfirmed))
+                                state.selectedId != pending.sessionId)
                     )
                         QuestionCard(
                             pending,
@@ -407,13 +560,20 @@ private fun FishAppContent() {
                                 .imePadding(),
                         )
                 }
-                DrawerSearchOverlay(searchOverlay, searchProgress)
+                DrawerSearchOverlay(searchOverlay, searchProgress, if (chatMode) roleChat else null)
+                if (chatMode || roleChat.panel.isNotBlank())
+                    RoleChatPanels {
+                        drawerOpen = false
+                        settings = false
+                    }
             }
         }
         OfficialLoginIsland()
-        ChangesPanel()
-        ReasoningIsland()
-        FilePreview()
+        if (!chatMode) {
+            ChangesPanel()
+            ReasoningIsland()
+            FilePreview()
+        }
         DevicePermissionPrompt()
         if (state.showAccessibilityInfo)
             WhaleSheet("允许助手查看和操作界面", close = { state.showAccessibilityInfo = false }) {
@@ -422,11 +582,14 @@ private fun FishAppContent() {
                     fontSize = 13.sp,
                     color = WhaleMuted,
                 )
-                Row(Modifier.align(Alignment.End).padding(top = 16.dp)) {
-                    DshaTextButton(onClick = { state.showAccessibilityInfo = false }) {
-                        Text("暂不开启")
+                DshaActionRow(
+                    Modifier.align(Alignment.End).padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    DshaTonalButton(onClick = { state.showAccessibilityInfo = false }) {
+                        DshaButtonLabel("暂不开启")
                     }
-                    DshaTextButton(
+                    DshaTonalButton(
                         onClick = {
                             state.showAccessibilityInfo = false
                             MainActivity.current?.startActivity(
@@ -436,7 +599,7 @@ private fun FishAppContent() {
                             )
                         },
                     ) {
-                        Text("了解并打开设置")
+                        DshaButtonLabel("了解并打开设置")
                     }
                 }
             }

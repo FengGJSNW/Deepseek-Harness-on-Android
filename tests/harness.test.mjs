@@ -252,6 +252,9 @@ test('forced Sandbox exposes only guest execution tools and routes explicit sand
       await instance.send('Check available environment');
       const names = functions.map((tool) => tool.name);
       assert.ok(names.includes('sandbox_connect'));
+      const connect = functions.find((tool) => tool.name === 'sandbox_connect');
+      assert.deepEqual([...connect.parameters.required], ['sandbox_id']);
+      assert.equal(!!connect.parameters.properties.attachment_ids, !sandboxOnly);
       assert.ok(names.includes('workspace_read'));
       assert.ok(!names.includes('memory_read'));
       assert.equal(names.includes('observe'), !sandboxOnly);
@@ -657,8 +660,8 @@ test('shared memories refresh every request without persisting stale context or 
   const rpc = async (method, args) => {
     if (method === 'memory_context')
       return {
-        global: { text: global },
-        project: args.sessionId === 'a' ? { text: 'only-project-a' } : null,
+        global: { summary: global },
+        project: args.sessionId === 'a' ? { summary: 'only-project-a' } : null,
       };
     if (method === 'attachment_context')
       return {
@@ -821,6 +824,7 @@ test('two delegated kernels work concurrently and finish before the shared nativ
       ends++;
       return {};
     }
+    if (method === 'schedule_worker') return {ref:'personal::flash', model:'deepseek-flash', effort:'low'};
     if (method !== 'complete') return {};
     if (args._agentId) {
       assert.ok(!args.tools.some((t) => ['observe', 'spawn_agent'].includes(t.function.name)));
@@ -990,6 +994,7 @@ test('three independent child results return to the Ultra root with selected set
   const team = await h.createTeam(
     h.create,
     async (method, args) => {
+      if (method === 'schedule_worker') return {ref:'work::pro', model:'deepseek-v4-pro', effort:'high'};
       if (method !== 'complete') return {};
       if (args._agentId) {
         const result = childResults[childBodies.length];
@@ -1190,8 +1195,12 @@ test('DSHA work bootstrap precedes completion and usage retains provider cache m
       calls.push(method);
       if (method === 'memory_context')
         return {
-          global: { scope: 'global', text: 'complete-global-memory-after-summary' },
-          project: { scope: 'project', text: 'complete-project-memory-after-summary' },
+          global: { scope: 'global', summary: 'bounded-global-summary',
+            text: 'complete-global-memory-after-summary' },
+          project: { scope: 'project', summary: 'bounded-project-summary',
+            text: 'complete-project-memory-after-summary' },
+          memoryMatches: [{ scope: 'project', line: 20, endLine: 21,
+            text: 'relevant-project-snippet', sha256: 'full-file-sha' }],
           instructions: [{ scope: 'project', text: 'project-work-instruction' }],
           skills: [{ name: 'project-skill' }],
           hookContext: 'hook-without-session-summary',
@@ -1201,13 +1210,16 @@ test('DSHA work bootstrap precedes completion and usage retains provider cache m
         for (const required of [
           'Deepseek Harness on Android',
           '全部工具',
-          'complete-global-memory-after-summary',
-          'complete-project-memory-after-summary',
+          'bounded-global-summary',
+          'bounded-project-summary',
+          'relevant-project-snippet',
           'project-work-instruction',
           'project-skill',
           'hook-without-session-summary',
         ])
           assert.ok(messages.includes(required), required);
+        assert.ok(!messages.includes('complete-global-memory-after-summary'));
+        assert.ok(!messages.includes('complete-project-memory-after-summary'));
         assert.ok(calls.indexOf('memory_context') < calls.indexOf('complete'));
         return {
           choices: [{ message: { content: 'done' }, finish_reason: 'stop' }],
@@ -1222,15 +1234,59 @@ test('DSHA work bootstrap precedes completion and usage retains provider cache m
       return {};
     },
     (type, value) => events.push({ type, value }),
-    { sessionId: 'work-bootstrap', access: 'ask' },
+    {
+      sessionId: 'work-bootstrap', access: 'ask', model: 'routed-model',
+      apiModels: { 'routed-model': { context: 1104321, vision: true } },
+    },
   );
   try {
     await agent.send('inspect this project');
     const usage = events.find((e) => e.type === 'usage').value;
     assert.equal(usage.prompt_cache_hit_tokens, 70);
     assert.equal(usage.prompt_tokens, 100);
-    assert.equal(usage.context_budget, 1000000);
+    assert.equal(usage.context_budget, 1104321);
     assert.ok(!JSON.stringify(agent.snapshot()).includes('complete-global-memory-after-summary'));
+  } finally {
+    await agent.dispose();
+  }
+});
+
+test('small-window Work routes compact history and cap summary and reply output', async () => {
+  const requests = [];
+  const agent = await load().create(
+    async (method, args) => {
+      if (method !== 'complete') return {};
+      requests.push(args);
+      return {
+        choices: [{ message: { content: args._usageFeature === 'compaction' ? 'summary' : 'done' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 2000, completion_tokens: 4 },
+      };
+    },
+    () => {},
+    { model: 'small', apiModels: { small: { context: 2048, maxOutput: 512 } }, access: 'none' },
+  );
+  try {
+    for (let i = 0; i < 4; i++) await agent.send(('History ' + i + ' ').repeat(600));
+    assert.ok(requests.some((r) => r._usageFeature !== 'compaction' && r.max_tokens === 512));
+    assert.ok(requests.some((r) => r._usageFeature === 'compaction' && r.max_tokens <= 256));
+  } finally {
+    await agent.dispose();
+  }
+});
+
+test('a route with unpublished capacity defers context limits to the provider', async () => {
+  let usage;
+  const agent = await load().create(
+    async (method) => method === 'complete'
+      ? { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 8000 } }
+      : {},
+    (type, value) => { if (type === 'usage') usage = value; },
+    { model: 'custom', apiModels: { custom: { vision: false } } },
+  );
+  try {
+    await agent.send('test');
+    assert.equal(usage.prompt_tokens, 8000);
+    assert.equal(Object.hasOwn(usage, 'context_budget'), false);
   } finally {
     await agent.dispose();
   }
@@ -1404,6 +1460,76 @@ test('a read-only team rejects direct delegation even if a caller bypasses the a
   }
 });
 
+test('queued Ultra work rechecks permission before starting and falls back to the root', async () => {
+  let delegate, release, running, allowed = true;
+  const started = new Promise(resolve => { running = resolve });
+  const first = new Promise(resolve => { release = resolve });
+  const calls = [];
+  const events = [];
+  const team = await load().createTeam(async (_rpc, _notify, cfg) => {
+    if (!cfg.isSubagent) delegate = cfg.delegate;
+    return {
+      async send(text) { calls.push(text); running(); await first; },
+      async dispose() {}, cancelFromNative() {},
+    };
+  }, async (name) => {
+    if (name === 'schedule_worker' || name === 'start_worker') {
+      if (!allowed) throw Error('没有获准模型');
+      return { model:'one', ref:'personal::one', effort:'low' };
+    }
+    return {};
+  }, (name, value) => events.push([name, value]), {effort:'ultra', access:'ask', maxAgents:1});
+  try {
+    const spawn = task => delegate('spawn_agent', {name:task,task,inputs:'',tools:[],difficulty:'simple'}, new AbortController().signal);
+    await spawn('first');
+    await started;
+    const queued = spawn('waiting');
+    allowed = false;
+    release();
+    await assert.rejects(queued, /没有获准模型/);
+    assert.deepEqual(calls,['first']);
+    assert.equal(events.filter(([_,event]) => event.type==='created').length,1);
+  } finally { await team.dispose(); }
+});
+
+test('a text-only Work model can process original photo files in Only Sandbox', async () => {
+  const guestPath = '/workspace/imports/photo/example.png';
+  let messages;
+  const app = await load().create(async (name, args) => {
+    if (name === 'attachment_context') return { files: [{ id: 'photo', guestPath }] };
+    if (name === 'complete') {
+      messages = JSON.stringify(args.messages);
+      return { choices: [{ message: { content: '收到' }, finish_reason: 'stop' }] };
+    }
+    return {};
+  }, () => {}, { sessionId: 'photo-job', model: 'text', apiModels: { text: { vision: false } }, sandboxOnly: true, access: 'full' });
+  try {
+    await app.send('读取图片文件尺寸', [{ attachmentId: 'photo', mediaType: 'image/png' }]);
+    assert.ok(messages.includes(guestPath));
+    assert.ok(!messages.includes('请用 understand_image'));
+    assert.ok(!messages.includes('data:image/'));
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('text-only models receive attachment references and delegate only the image question', async () => {
+  const seen = [];
+  const app = await load().create(async (name,args) => {
+    if (name === 'understand_image') { seen.push(args); return {text:'蓝色'}; }
+    if (name !== 'complete') return {};
+    assert.ok(!JSON.stringify(args.messages).includes('data:image/'));
+    if (seen.length) return {choices:[{message:{content:'蓝色'},finish_reason:'stop'}]};
+    assert.ok(JSON.stringify(args.messages).includes('fixture-picture'));
+    return {choices:[{message:{tool_calls:[{id:'image',function:{name:'understand_image',arguments:JSON.stringify({attachment:'fixture-picture',prompt:'什么颜色？'})}}]},finish_reason:'tool_calls'}]};
+  },()=>{}, {model:'text',apiModels:{text:{vision:false}},apiTools:{understand_image:'图片理解'},access:'none'});
+  try {
+    await app.send('看图',[{attachmentId:'fixture-picture',mediaType:'image/png'}]);
+    assert.equal(seen.length,1);
+    assert.equal(seen[0].prompt,'什么颜色？');
+  } finally { await app.dispose(); }
+});
+
 test('image-only turns retain both images without fabricating user text, including restored history', async () => {
   const harness = load();
   const requests = [];
@@ -1574,4 +1700,142 @@ test('stopping cancels background image recognition and never saves a cancelled 
   } finally {
     await agent.dispose();
   }
+});
+
+test('restored conversation uses the new task model across provider and GPT switches', async () => {
+  const harness = load({ legacy: true });
+  let seed;
+  for (const model of ['deepseek-flash', 'gpt-6.1-sol', 'gpt-6.2-astra']) {
+    const requests = [];
+    const app = await harness.create(async (method, args) => {
+      if (method !== 'complete') return {};
+      requests.push(args);
+      return { choices: [{ message: { content: model }, finish_reason: 'stop' }] };
+    }, () => {}, { sessionId: 'model-switch', seed, model, access: 'none' });
+    try {
+      await app.send('continue');
+      assert.deepEqual(requests.map(request => request.model), [model]);
+      if (seed) assert.ok(JSON.stringify(requests[0].messages).includes('deepseek-flash'));
+      seed = JSON.parse(JSON.stringify(app.snapshot()));
+    } finally { await app.dispose(); }
+  }
+});
+
+test('editing built-in instructions replaces the persona on a resumed session', async () => {
+  const h = load({ legacy: true });
+  let request;
+  const rpc = async (method, args) => {
+    if (method === 'complete') {
+      request = JSON.stringify(args.messages);
+      return { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] };
+    }
+    return {};
+  };
+  let seed;
+  for (const identity of ['first custom persona', 'replacement persona']) {
+    const app = await h.create(rpc, () => {}, { sessionId: 'editable-persona', seed, access: 'none', prompts: { identity } });
+    try {
+      await app.send('hello');
+      assert.ok(request.includes(identity));
+      assert.ok(!request.includes('你是 Deepseek Harness on Android'));
+      if (seed) assert.ok(!request.includes('first custom persona'));
+      seed = JSON.parse(JSON.stringify(app.snapshot()));
+    } finally { await app.dispose(); }
+  }
+});
+
+test('a DeepSeek turn can call an enabled OpenAI image key without advertising disabled audio', async () => {
+  const forwarded = [];
+  let calls = 0;
+  const kernel = await load().create(
+    async (method, args) => {
+      if (method === 'generate_image') {
+        forwarded.push(args);
+        return { preview: 'dsha://file/fake-image', message: '生成成功' };
+      }
+      if (method !== 'complete') return {};
+      assert.equal(args.model, 'deepseek-flash');
+      const tools = args.tools.map(({ function: fn }) => fn);
+      assert.equal(tools.some((fn) => fn.name === 'generate_audio'), false);
+      assert.equal(tools.some((fn) => fn.name === 'terminal_exec'), false);
+      const schema = tools.find((fn) => fn.name === 'generate_image').parameters;
+      assert.deepEqual(Object.keys(schema.properties), ['prompt', 'model']);
+      assert.deepEqual(Array.from(schema.required), ['prompt']);
+      assert.deepEqual(Array.from(schema.properties.model.enum), ['drawing::fixture']);
+      assert.ok(!tools.some(fn => ['call_model','spawn_agent'].includes(fn.name)));
+      if (++calls === 1)
+        return {
+          choices: [{
+            message: {
+              tool_calls: [{
+                id: 'image-1',
+                function: {
+                  name: 'generate_image',
+                  arguments: JSON.stringify({ prompt: '一棵树' }),
+                },
+              }],
+            },
+            finish_reason: 'tool_calls',
+          }],
+        };
+      assert.ok(args.messages.some((m) => m.role === 'tool' && m.tool_call_id === 'image-1' &&
+        m.content.includes('dsha://file/fake-image')));
+      return { choices: [{ message: { content: '图片已生成' }, finish_reason: 'stop' }] };
+    },
+    () => {},
+    {
+      access: 'none',
+      apiTools: { generate_image:'图片生成 · OpenAI · 个人连接' },
+      apiToolModels: { generate_image: ['drawing::fixture'] },
+    },
+  );
+  try {
+    await kernel.send('请用 ChatGPT 画一棵树');
+    assert.equal(calls, 2);
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].provider, undefined);
+    assert.equal(forwarded[0].prompt, '一棵树');
+  } finally {
+    await kernel.dispose();
+  }
+});
+
+test('same-turn provider replay survives a tool result and stays with its model and task', async () => {
+  const message = {
+    role: 'assistant',
+    content: [{ type: 'reasoning', text: 'thinking' }],
+    source: { replayState: { response: {
+      model: 'claude-sonnet-4-6',
+      taskId: 'task-1',
+      items: [{ type: 'thinking', signature: 'opaque' }],
+    } } },
+  };
+  const h = load();
+  const [same] = await h.wireMessages([message], async () => {}, {
+    model: 'claude-sonnet-4-6', id: 'task-1',
+  });
+  assert.equal(same._replay.items[0].signature, 'opaque');
+  for (const config of [
+    { model: 'gpt-6.2-sol', id: 'task-1' },
+    { model: 'claude-sonnet-4-6', id: 'task-2' },
+  ]) {
+    const [different] = await h.wireMessages([message], async () => {}, config);
+    assert.equal(different._replay, undefined);
+  }
+});
+
+test('editable tool descriptions apply only to registered tools', async () => {
+  let functions;
+  const app = await load().create(async (method, body) => {
+    if (method === 'complete') {
+      functions = body.tools.map((tool) => tool.function);
+      return { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] };
+    }
+    return {};
+  }, () => {}, {access: 'ask', terminalEnabled: true, prompts: { 'tool.terminal_status': 'Current terminal state', 'tool.spawn_agent': 'Invisible' }});
+  try {
+    await app.send('hello');
+    assert.equal(functions.find((tool) => tool.name === 'terminal_status').description, 'Current terminal state');
+    assert.ok(!functions.some((tool) => tool.name === 'spawn_agent'));
+  } finally { await app.dispose(); }
 });

@@ -55,3 +55,9 @@ internal object UiSpring {
             visibilityThreshold = threshold,
         )
 }
+
+/**
+ * Pause decorative work while a whole page is moving or covered. This changes on every drawer
+ * transition: track readers so pausing animation does not invalidate the entire retained page.
+ */
+internal val LocalAmbientMotionAllowed = androidx.compose.runtime.compositionLocalOf { true }

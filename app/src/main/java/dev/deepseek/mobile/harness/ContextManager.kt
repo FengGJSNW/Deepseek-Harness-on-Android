@@ -17,15 +17,12 @@ internal class ContextManager(
     private val root = File(context.filesDir, "harness/context").apply { mkdirs() }
     private val lock = Any()
 
-    private data class MemoryLoad(
-        val checkpoint: String,
-        val files: MutableMap<String, MemorySnapshot> = mutableMapOf(),
-    )
-
-    private val memoryLoads = LinkedHashMap<Pair<String, String>, MemoryLoad>(16, .75f, true)
-
     private fun instructionFile(scope: String, project: String): File {
-        require(scope in setOf("global", "project", "personality"))
+        require(scope in setOf("global", "project", "personality", "session"))
+        if (scope == "session") {
+            require(project.isNotBlank())
+            return File(root, "instructions/session-" + MemoryStore.hash(project) + ".md")
+        }
         if (scope == "project") UUID.fromString(project)
         return File(
             root,
@@ -65,58 +62,55 @@ internal class ContextManager(
     fun startup(
         task: PhoneTask,
         includeMemory: Boolean = true,
-        checkpoint: String = "",
+        @Suppress("UNUSED_PARAMETER") checkpoint: String = "",
     ): JSONObject =
         synchronized(lock) {
             val result = JSONObject()
-            val key = task.sessionId to task.projectId
-            if (!includeMemory) memoryLoads.remove(key)
-            else if (checkpoint.isNotEmpty() && memoryLoads[key]?.checkpoint != checkpoint)
-                memoryLoads[key] = MemoryLoad(checkpoint)
-            val loaded = memoryLoads.getOrPut(key) { MemoryLoad(checkpoint) }
-            if (memoryLoads.size > 100) memoryLoads.remove(memoryLoads.keys.first())
-            if (includeMemory)
-                scopes(task).forEach { (scope, id) ->
-                    if (
-                        permissions
-                            .evaluate(
-                                PermissionContext(
-                                    sessionId = task.sessionId,
-                                    projectId = task.projectId,
-                                ),
-                                Capability.MEMORY_READ,
-                                if (scope in setOf("project", "session")) "$scope:$id" else scope,
-                            )
-                            .effect != PermissionEffect.ALLOW
-                    )
-                        return@forEach
-                    val memory = loaded.files.getOrPut(scope) { memories.read(scope, id) }
-                    val lines =
+            // Read current local snapshots each request; never pin a stale session copy after
+            // writes.
+            // Only summaries and bounded query matches cross the bridge into the model prompt.
+            val current = if (includeMemory) readableMemories(task) else emptyList()
+            var remaining = 4000
+            current.forEach { memory ->
+                val summary =
+                    memoryTextPrefix(
                         memory.text
                             .lineSequence()
                             .map { it.trim() }
                             .filter { it.isNotBlank() && !it.startsWith("```") }
                             .take(8)
-                            .toList()
-                    result.put(
-                        scope,
-                        JSONObject()
-                            .put("scope", scope)
-                            .put("name", memory.filename)
-                            .put("text", memory.text)
-                            .put("summary", lines.joinToString("\n").take(480))
-                            .put("totalBytes", memory.text.toByteArray().size)
-                            .put("sha256", memory.sha256)
-                            .put(
-                                "detailAvailable",
-                                memory.text.trim() != lines.joinToString("\n").take(480),
-                            ),
+                            .joinToString("\n"),
+                        minOf(480, remaining),
                     )
-                }
+                remaining -= summary.length
+                result.put(
+                    memory.scope,
+                    JSONObject()
+                        .put("scope", memory.scope)
+                        .put("name", memory.filename)
+                        .put("path", memory.logicalPath)
+                        .put("summary", summary)
+                        .put("totalBytes", memory.text.toByteArray(Charsets.UTF_8).size)
+                        .put("totalLines", memoryLineStarts(memory.text).size)
+                        .put("sha256", memory.sha256)
+                        .put("detailAvailable", memory.text.trim() != summary),
+                )
+            }
+            if (includeMemory)
+                result.put(
+                    "memoryMatches",
+                    memoryMatches(current, task.text.take(256), 4, 900, remaining),
+                )
             val instructions = JSONArray()
             for (name in
                 listOf("personality", "global") +
-                    if (task.projectId.isNotBlank()) listOf("project") else emptyList()) {
+                    (if (task.projectId.isNotBlank()) listOf("project") else emptyList()) +
+                    (if (
+                        task.sessionId.isNotBlank() &&
+                            instructionFile("session", task.sessionId).isFile
+                    )
+                        listOf("session")
+                    else emptyList())) {
                 if (
                     permissions
                         .evaluate(
@@ -129,7 +123,12 @@ internal class ContextManager(
                         )
                         .effect == PermissionEffect.ALLOW
                 )
-                    instructions.put(instruction(name, task.projectId))
+                    instructions.put(
+                        instruction(
+                            name,
+                            if (name == "session") task.sessionId else task.projectId,
+                        ),
+                    )
             }
             result.put("instructions", instructions)
             if (!includeMemory) return@synchronized result
@@ -158,46 +157,90 @@ internal class ContextManager(
                 )
         }
 
-    fun searchMemory(task: PhoneTask, query: String, limit: Int = 8): JSONArray {
-        require(query.length in 1..256)
-        val matches = mutableListOf<Pair<Int, JSONObject>>()
-        scopes(task).forEach { (scope, id) ->
+    private fun readableMemories(task: PhoneTask): List<MemorySnapshot> =
+        scopes(task).mapNotNull { (scope, id) ->
             if (
                 permissions
                     .evaluate(
                         PermissionContext(sessionId = task.sessionId, projectId = task.projectId),
                         Capability.MEMORY_READ,
-                        if (scope in setOf("project", "session")) "$scope:$id" else scope,
+                        memoryResource(scope, task.sessionId, id),
                     )
-                    .effect != PermissionEffect.ALLOW
+                    .effect == PermissionEffect.ALLOW
             )
-                return@forEach
-            val memory = memories.read(scope, id)
-            val lines = memory.text.lines()
-            lines.forEachIndexed { index, line ->
-                val score = score(query, line)
-                if (score > 0)
+                memories.read(scope, id)
+            else null
+        }
+
+    fun searchMemory(task: PhoneTask, query: String, limit: Int = 8): JSONArray {
+        require(query.length in 1..256)
+        return memoryMatches(readableMemories(task), query, limit.coerceIn(1, 20), 1600, 8000)
+    }
+
+    private fun memoryMatches(
+        current: List<MemorySnapshot>,
+        query: String,
+        limit: Int,
+        snippetLimit: Int,
+        budget: Int,
+    ): JSONArray {
+        if (query.isBlank() || budget <= 0) return JSONArray()
+        data class Hit(val rank: Int, val memory: MemorySnapshot, val line: Int, val offset: Int)
+        val matches = mutableListOf<Hit>()
+        val terms = queryTerms(query)
+        current.forEach { memory ->
+            val starts = memoryLineStarts(memory.text)
+            starts.forEachIndexed { index, start ->
+                val line =
+                    memory.text
+                        .substring(start, starts.getOrNull(index + 1) ?: memory.text.length)
+                        .trimEnd('\r', '\n')
+                val rank = score(terms, line)
+                if (rank > 0) {
+                    // Center a long line around the match rather than returning its unrelated
+                    // prefix.
+                    val value = line.lowercase()
+                    val position =
+                        (terms.words + terms.pairs)
+                            .map { value.indexOf(it) }
+                            .filter { it >= 0 }
+                            .minOrNull() ?: 0
                     matches +=
-                        score to
-                            JSONObject()
-                                .put("scope", scope)
-                                .put("line", index + 1)
-                                .put(
-                                    "text",
-                                    lines
-                                        .subList(
-                                            (index - 1).coerceAtLeast(0),
-                                            (index + 3).coerceAtMost(lines.size),
-                                        )
-                                        .joinToString("\n")
-                                        .take(1600),
-                                )
-                                .put("sha256", memory.sha256)
+                        Hit(rank, memory, index + 1, start + (position - 80).coerceAtLeast(0))
+                }
             }
         }
-        return JSONArray(
-            matches.sortedByDescending { it.first }.take(limit.coerceIn(1, 20)).map { it.second },
-        )
+        var remaining = budget
+        val selected = JSONArray()
+        val covered = mutableMapOf<String, MutableList<IntRange>>()
+        for (hit in matches.sortedByDescending { it.rank }) {
+            if (selected.length() >= limit || remaining <= 0) break
+            val scope = hit.memory.scope
+            val line = hit.line
+            if (covered[scope].orEmpty().any { line in it }) continue
+            val match =
+                hit.memory.readRange(
+                    startLine = line,
+                    endLine = line + 2,
+                    offset = hit.offset,
+                    maxChars = snippetLimit,
+                )
+            val text = memoryTextPrefix(match.getString("text"), remaining)
+            if (text.isEmpty()) continue
+            remaining -= text.length
+            val endLine = line + Regex("\\r\\n|\\n|\\r").findAll(text.trimEnd('\r', '\n')).count()
+            selected.put(
+                JSONObject()
+                    .put("scope", scope)
+                    .put("line", line)
+                    .put("endLine", endLine)
+                    .put("offset", match.getInt("offset"))
+                    .put("text", text)
+                    .put("sha256", match.getString("sha256")),
+            )
+            covered.getOrPut(scope) { mutableListOf() }.add(line..endLine)
+        }
+        return selected
     }
 
     private fun summaryFile(id: String): File {
@@ -322,23 +365,26 @@ internal class ContextManager(
             }
         }
 
-        private fun score(query: String, text: String): Int {
-            if (query.isBlank()) return 0
-            val value = text.lowercase()
-            val words =
+        private data class SearchTerms(val words: List<String>, val pairs: List<String>)
+
+        private fun queryTerms(query: String) =
+            SearchTerms(
                 query
                     .lowercase()
                     .split(Regex("[^\\p{L}\\p{N}_-]+"))
                     .filter { it.length >= 2 }
-                    .take(20)
-            var count = words.count { value.contains(it) } * 8
-            if (query.length <= 96)
-                query
-                    .windowed(2)
-                    .filter { it.all { c -> c.code > 127 } }
-                    .distinct()
-                    .forEach { if (value.contains(it)) count++ }
-            return count
+                    .take(20),
+                if (query.length <= 96)
+                    query.windowed(2).filter { it.all { c -> c.code > 127 } }.distinct()
+                else emptyList(),
+            )
+
+        private fun score(query: String, text: String): Int = score(queryTerms(query), text)
+
+        private fun score(terms: SearchTerms, text: String): Int {
+            val value = text.lowercase()
+            return terms.words.count { value.contains(it) } * 8 +
+                terms.pairs.count { value.contains(it) }
         }
     }
 }

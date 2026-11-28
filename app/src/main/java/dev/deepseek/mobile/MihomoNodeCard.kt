@@ -109,7 +109,7 @@ internal fun MihomoNodeCard(
         ) {
             Canvas(Modifier.size(5.dp)) { drawCircle(tint) }
             Spacer(Modifier.width(6.dp))
-            Text(
+            DshaButtonLabel(
                 delay?.let { if (it > 0) "$it ms" else "不可用 · 重测" } ?: "测速",
                 fontSize = 11.sp,
                 color = tint,

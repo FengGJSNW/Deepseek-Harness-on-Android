@@ -20,7 +20,10 @@ private data class GroupDivider(val y: Int, val inset: Float)
 
 /** One 24 dp continuous card; one physical-pixel separator at each title inset. */
 @Composable
-internal fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(
+    showDividers: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     var dividers by remember { mutableStateOf(emptyList<GroupDivider>()) }
     DshaCard(padding = PaddingValues(0.dp), spacing = 0.dp) {
         Layout(
@@ -43,10 +46,15 @@ internal fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
             }
             var height = 0
             val ends =
-                rows.dropLast(1).map { row ->
-                    height += row.height
-                    GroupDivider(height, ((row.parentData as? GroupRow)?.indent ?: 16.dp).toPx())
-                }
+                if (!showDividers) emptyList()
+                else
+                    rows.dropLast(1).map { row ->
+                        height += row.height
+                        GroupDivider(
+                            height,
+                            ((row.parentData as? GroupRow)?.indent ?: 16.dp).toPx(),
+                        )
+                    }
             if (dividers != ends) dividers = ends
             layout(constraints.maxWidth, constraints.constrainHeight(rows.sumOf { it.height })) {
                 var y = 0

@@ -56,6 +56,38 @@ class PrismPopupMotionTest {
     }
 
     @Test
+    fun reversalKeepsTheNeckAndInterpolatesCurvatureAtTheMovingSize() {
+        val anchor = Rect(20f, 300f, 64f, 344f)
+        val card = Rect(16f, 30f, 264f, 288f)
+        val expanded = PrismPopupMotion.opening(PrismPopupMotion.OPEN_SECONDS, anchor, card, false)
+        val returning = PrismPopupMotion.closing(.18f, anchor, expanded, false)
+        val reopening = PrismPopupMotion.opening(.2f, anchor, card, false)
+        val mid = PrismPopupMotion.blendFrames(returning, reopening, anchor, .5f)
+        fun curvature(frame: PrismPopupFrame) =
+            (frame.radius * 2f / minOf(frame.platter.width, frame.platter.height)).coerceIn(0f, 1f)
+        assertEquals((curvature(returning) + curvature(reopening)) * .5f, curvature(mid), .001f)
+        assertNotNull(mid.droplet)
+        assertEquals((returning.blend + reopening.blend) * .5f, mid.blend, .001f)
+        assertEquals(returning, PrismPopupMotion.blendFrames(returning, reopening, anchor, 0f))
+        assertEquals(reopening, PrismPopupMotion.blendFrames(returning, reopening, anchor, 1f))
+    }
+
+    @Test
+    fun returningIconSeparatesFromTheTravellingOvalAndEndsAtItsSlot() {
+        val anchor = Rect(20f, 300f, 64f, 344f)
+        val card = Rect(16f, 30f, 264f, 288f)
+        val frames = (0..45).map { PrismPopupMotion.opening(it / 100f, anchor, card, false) }
+        val lobes = frames.map { PrismPopupMotion.homeLobe(it, anchor) }
+        assertEquals(0f, lobes.first().second, .001f)
+        assertEquals(anchor, lobes.last().first)
+        assertEquals(1f, lobes.last().second, .001f)
+        val i = lobes.indices.first { lobes[it].second in .1f.. .9f }
+        val travelling = requireNotNull(frames[i].droplet)
+        assertTrue(lobes[i].first.center.y in travelling.center.y..anchor.center.y)
+        assertNotEquals(travelling.center, lobes[i].first.center)
+    }
+
+    @Test
     fun shrinkingRowWidthDoesNotThrowTheLeftEdgeSideways() {
         val row = Rect(16f, 390f, 380f, 454f)
         val card = Rect(48f, 368f, 282f, 536f)

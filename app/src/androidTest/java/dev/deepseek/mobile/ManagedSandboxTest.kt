@@ -190,6 +190,105 @@ class ManagedSandboxTest {
         }
 
     @Test
+    fun ordinaryWorkImportsOnlyExplicitCurrentTurnAttachmentsAndIsIdempotent() =
+        runBlocking<Unit> {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val harness = HarnessCoordinator.get(context)
+            val manager = SandboxManager.get(context)
+            val session = withContext(Dispatchers.Main) {
+                AssistantState.initialize(context)
+                AssistantState.addSession()
+            }
+            val suffix = UUID.randomUUID().toString().take(8)
+            val record = withContext(Dispatchers.Main) {
+                manager.create("Import-$suffix", RuntimeKind.ALPINE, SandboxOwner.SESSION, session.id, "")
+            }
+            suspend fun settled() = withTimeout(300_000) {
+                while (record.id in manager.operations.value) delay(80)
+            }
+            val store = AttachmentStore(context)
+            val chosen = store.save("selected".byteInputStream(), session.id, "chosen.txt", "text/plain")
+            val omitted = store.save("not selected".byteInputStream(), session.id, "omitted.txt", "text/plain")
+            val task = PhoneTask(
+                sessionId = session.id,
+                text = "explicit attachment import",
+                images = emptyList(),
+                model = "deepseek-flash",
+                effort = "low",
+                access = "full",
+                phoneTools = false,
+                fileTools = true,
+                workspace = "",
+                terminalEnabled = true,
+                terminalConfig = TerminalConfigStore(context).load("app").json().toString(),
+                sandboxOnly = false,
+                sandboxIds = setOf(record.id),
+                files = listOf(chosen.id, omitted.id),
+            )
+            try {
+                settled()
+                assertNull(manager.errors.value[record.id])
+                manager.allowSession(record.id, session.id, true)
+                manager.connect(record.id, task) // Legacy connect without attachment_ids stays import-free.
+                val chosenPath = sandboxAttachmentPath(chosen.id, chosen.name)
+                assertNotNull(
+                    runCatching {
+                        harness.runtimes.workspaceTool(
+                            task,
+                            "workspace_read",
+                            JSONObject().put("name", chosenPath),
+                            sandboxId = record.id,
+                        )
+                    }.exceptionOrNull(),
+                )
+                val imports = harness.runtimes.importSelectedAttachments(task, record.id, listOf(chosen.id))
+                assertEquals(1, imports.size)
+                val expired = harness.runtimes.execute(task, "sleep 4", timeout = 1, sandboxId = record.id)
+                assertTrue("guest watchdog marked its own timeout", expired.getBoolean("timedOut"))
+                assertEquals(chosen.id, imports[0].getString("id"))
+                assertEquals("/workspace/${sandboxAttachmentPath(chosen.id, chosen.name)}", imports[0].getString("guestPath"))
+                // Repeating the same request must accept the identical file, not duplicate or rewrite it.
+                harness.runtimes.importSelectedAttachments(task, record.id, listOf(chosen.id))
+                val read = JSONObject().put("name", chosenPath)
+                assertEquals("selected", harness.runtimes.workspaceTool(task, "workspace_read", read, sandboxId = record.id).getString("text"))
+                val missing = runCatching {
+                    harness.runtimes.workspaceTool(
+                        task,
+                        "workspace_read",
+                        JSONObject().put("name", sandboxAttachmentPath(omitted.id, omitted.name)),
+                        sandboxId = record.id,
+                    )
+                }.exceptionOrNull()
+                assertNotNull("unselected attachment must stay out of the Sandbox", missing)
+                val original = harness.runtimes.workspaceTool(task, "workspace_read", read, sandboxId = record.id)
+                harness.runtimes.workspaceTool(
+                    task,
+                    "workspace_write",
+                    JSONObject()
+                        .put("name", chosenPath)
+                        .put("text", "user changed this file")
+                        .put("expected_sha256", original.getString("sha256")),
+                    sandboxId = record.id,
+                )
+                val conflict = runCatching {
+                    harness.runtimes.importSelectedAttachments(task, record.id, listOf(chosen.id))
+                }.exceptionOrNull()
+                assertNotNull("a sandbox rewrite must conflict with the imported source", conflict)
+                assertTrue(conflict?.message.orEmpty().contains("不同内容"))
+                assertEquals(
+                    "user changed this file",
+                    harness.runtimes.workspaceTool(task, "workspace_read", read, sandboxId = record.id).getString("text"),
+                )
+                assertThrows(IllegalStateException::class.java) {
+                    runBlocking { harness.runtimes.importSelectedAttachments(task, record.id, listOf(UUID.randomUUID().toString())) }
+                }
+            } finally {
+                withContext(Dispatchers.Main) { manager.delete(record.id) }
+                settled()
+            }
+        }
+
+    @Test
     fun defaultStartsFromImportedToolchainInItsOwnInstance() =
         runBlocking<Unit> {
             val context = InstrumentationRegistry.getInstrumentation().targetContext

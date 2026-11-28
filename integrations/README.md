@@ -1,6 +1,6 @@
 # 内置 FlClash
 
-DSHA 的“内置 FlClash”打开原项目的 Flutter 页面，保留仪表盘、代理、配置、工具与原生 VPN 服务。只在工具页的设置分组添加“Agent 行为”；DSHA 当前源码版本为 0.8.6 / 36；本轮 AAR 已重新编译并校验实际源码及产物摘要。
+DSHA 的“内置 FlClash”打开原项目的 Flutter 页面，保留仪表盘、代理、配置、工具与原生 VPN 服务。只在工具页的设置分组添加“Agent 行为”；DSHA 当前源码版本为 0.9.0 alpha 1 / 57；构建时校验 AAR 的源码及产物摘要。
 
 `flclash.lock.json` 固定 FlClash、prism_ui 和 Mihomo 的提交。`flclash.patch` 保存相对于该提交的全部适配，包括新增 Dart 文件和生成的语言资源。`flclash/` 是可重建的完整源码检出，不是独立维护的 UI 仿制品。`android/` 为 DSHA Android 宿主的库模块适配；其中 core 的构建任务来自固定的原项目。
 
@@ -39,9 +39,3 @@ FlClash 与其固定子模块的 LICENSE 保留在源码检出中。应用另包
 验证记录位于 `qa/v085-ui/`；编译、JVM/Flutter 测试与真实设备验证分别记录，不能将编译成功等同于手机验证通过。
 
 0.8.6 慢下载加速通过明确用户同意的 native 请求发起，用户请求与 Agent 请求分别登记；没有给 Agent 新增绕过 `FlClashAgentPolicy` 的工具。状态只额外暴露是否有已选配置，不返回订阅凭据。旧独立 Mihomo 内核不再编入宿主。
-
-## 首次创建 Flutter 模块与路径脱敏
-
-在全新检出中，先用 Flutter 3.47.6 创建临时模块，复制其生成的 `.android` 到项目的 `.tmp/flclash-module/.android`，模块名称使用 `flclash`，Android 包名使用 `dev.deepseek.mobile.flclash`，再运行上面的构建脚本。不要把生成目录或个人 SDK 配置提交到仓库。
-
-DSHA 的 Go 内核绑定任务启用 `-trimpath`。Windows 上 Rust 构建钩子会将当前用户目录映射为 `/dsha/user`；公开发行前还应扫描最终 APK 中的二进制、检查签名和对应源码，而不是仅检查 Kotlin 源码。

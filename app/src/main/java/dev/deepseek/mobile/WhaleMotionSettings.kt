@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -59,42 +60,51 @@ internal suspend fun Animatable<Float, AnimationVector1D>.playPetBounce(
 }
 
 @Composable
-internal fun WhaleMotionSettings() {
+internal fun WhaleMotionPreview() {
     val settings = ExperienceSettings.petMotion
     val squish = remember { Animatable(0f) }
     val travel = remember { Animatable(0f) }
     var preview by remember { mutableStateOf(true) }
     var facingRight by remember { mutableStateOf(false) }
-    LaunchedEffect(settings, preview) {
-        squish.snapTo(0f)
-        if (preview && android.animation.ValueAnimator.areAnimatorsEnabled())
+    val ambient = LocalAmbientMotionAllowed.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(settings, preview, ambient, lifecycle) {
+        if (!preview || !ambient || !android.animation.ValueAnimator.areAnimatorsEnabled())
+            return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             while (true) squish.playPetBounce(settings)
-    }
-    fun save(value: PetMotionSettings) {
-        ExperienceSettings.petMotion = value
+        }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("弹动预览", Modifier.weight(1f), fontSize = 14.sp)
-        DshaTextButton(onClick = { preview = !preview }) { Text(if (preview) "暂停" else "播放") }
+        DshaTonalButton(onClick = { preview = !preview }) {
+            DshaButtonLabel(if (preview) "暂停" else "播放")
+        }
     }
     BoxWithConstraints(Modifier.fillMaxWidth().height(94.dp), contentAlignment = Alignment.Center) {
         val distance = ((maxWidth - 88.dp) / 2).coerceIn(0.dp, 120.dp)
         val density = androidx.compose.ui.platform.LocalDensity.current
-        LaunchedEffect(settings.movement, preview, distance, density) {
-            travel.snapTo(0f)
-            facingRight = false
+        LaunchedEffect(settings.movement, preview, distance, density, ambient, lifecycle) {
             if (
-                preview && distance > 0.dp && android.animation.ValueAnimator.areAnimatorsEnabled()
-            ) {
-                val duration =
-                    (distance.value / settings.movement * 1000).roundToInt().coerceAtLeast(16)
+                !preview ||
+                    !ambient ||
+                    distance <= 0.dp ||
+                    !android.animation.ValueAnimator.areAnimatorsEnabled()
+            )
+                return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
                 val pixels = with(density) { distance.toPx() }
-                travel.animateTo(-pixels, tween(duration, easing = LinearEasing))
+                val bounded = travel.value.coerceIn(-pixels, pixels)
+                if (bounded != travel.value) travel.snapTo(bounded)
                 while (true) {
-                    facingRight = true
-                    travel.animateTo(pixels, tween(duration * 2, easing = LinearEasing))
-                    facingRight = false
-                    travel.animateTo(-pixels, tween(duration * 2, easing = LinearEasing))
+                    val target = if (facingRight) pixels else -pixels
+                    val remainingDp = kotlin.math.abs(target - travel.value) / density.density
+                    val duration =
+                        (remainingDp / settings.movement.coerceAtLeast(1f) * 1000)
+                            .roundToInt()
+                            .coerceAtLeast(16)
+                    travel.animateTo(target, tween(duration, easing = LinearEasing))
+                    facingRight = !facingRight
                 }
             }
         }
@@ -106,6 +116,14 @@ internal fun WhaleMotionSettings() {
             facingRight = facingRight,
             patrolCompression = { squish.value },
         )
+    }
+}
+
+@Composable
+internal fun WhaleMotionSettings() {
+    val settings = ExperienceSettings.petMotion
+    fun save(value: PetMotionSettings) {
+        ExperienceSettings.petMotion = value
     }
     MotionSlider("移动速度", "${settings.movement.roundToInt()} dp/s", settings.movement, 8f..64f) {
         save(settings.copy(movement = it.roundToInt().toFloat()))
@@ -127,13 +145,13 @@ internal fun WhaleMotionSettings() {
     ) {
         save(settings.copy(pressUnits = it.roundToInt()))
     }
-    DshaTextButton(
+    DshaTonalButton(
         onClick = {
             save(PetMotionSettings())
             ExperienceSettings.save()
         },
     ) {
-        Text("恢复默认")
+        DshaButtonLabel("恢复默认")
     }
 }
 

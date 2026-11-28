@@ -131,7 +131,7 @@ internal fun MarkdownTable(block: MarkdownBlock.Table, path: String) {
                 .testTag("markdown-table"),
         ) {
             Column(
-                Modifier.verticalScroll(vertical).horizontalScroll(horizontal).width(contentWidth),
+                Modifier.markdownScrollAxes(horizontal, vertical).width(contentWidth),
             ) {
                 block.rows.forEachIndexed { index, cells ->
                     if (index > 0) HorizontalDivider(color = ReadingStyle.line, thickness = 1.dp)

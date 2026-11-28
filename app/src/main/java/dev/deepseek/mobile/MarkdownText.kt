@@ -24,8 +24,16 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private val LocalInlineImagePreview = compositionLocalOf { true }
+
 @Composable
-internal fun MarkdownText(raw: String, modifier: Modifier = Modifier, scrollable: Boolean = false) {
+internal fun MarkdownText(
+    raw: String,
+    modifier: Modifier = Modifier,
+    scrollable: Boolean = false,
+    previewImages: Boolean = LocalInlineImagePreview.current,
+    selectionPath: String = "",
+) {
     val body = if (scrollable) modifier.heightIn(max = 380.dp) else modifier
     if (!raw.contains("<details", ignoreCase = true) && MathDocument.containsMath(raw)) {
         MathMessage(raw, body)
@@ -35,22 +43,28 @@ internal fun MarkdownText(raw: String, modifier: Modifier = Modifier, scrollable
         remember(raw, FontSettings.revision, DshaFonts.ready) {
             if (raw.length <= 2048) MarkdownDocument.parse(raw) else MarkdownDocument.cached(raw)
         }
+    // A cold lazy-list item needs its real size on the first measure. An empty
+    // placeholder collapses the scroll anchor, then jumps when parsing completes.
+    // Later streaming updates keep the previous blocks while parsing off the UI thread.
+    val initial = remember { quick ?: MarkdownDocument.parse(raw) }
     val asynchronous by
-        produceState(quick.orEmpty(), raw, FontSettings.revision, DshaFonts.ready) {
+        produceState(initial, raw, FontSettings.revision, DshaFonts.ready) {
             value = quick ?: withContext(Dispatchers.Default) { MarkdownDocument.parse(raw) }
         }
     val blocks = quick ?: asynchronous
-    MarkdownSelectionContainer(body.testTag("markdown-message")) {
-        if (scrollable)
-            LazyColumn(
-                Modifier.testTag("markdown-fold-scroll"),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                itemsIndexed(blocks) { index, block ->
-                    MarkdownBlocks(listOf(block), path = "/$index")
+    CompositionLocalProvider(LocalInlineImagePreview provides previewImages) {
+        MarkdownSelectionContainer(body.testTag("markdown-message")) {
+            if (scrollable)
+                LazyColumn(
+                    Modifier.testTag("markdown-fold-scroll"),
+                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    itemsIndexed(blocks) { index, block ->
+                        MarkdownBlocks(listOf(block), path = "$selectionPath/$index")
+                    }
                 }
-            }
-        else MarkdownBlocks(blocks)
+            else MarkdownBlocks(blocks, path = selectionPath)
+        }
     }
 }
 
@@ -304,9 +318,10 @@ private fun MarkdownCode(block: MarkdownBlock.Code) {
                     .testTag("code-scroll-area"),
             ) {
                 Text(
-                    MarkdownSelection.block(highlighted, "code:${block.language}"),
-                    Modifier.verticalScroll(vertical)
-                        .horizontalScroll(horizontal)
+                    selectionAnnotatedText(
+                        MarkdownSelection.block(highlighted, "code:${block.language}"),
+                    ),
+                    Modifier.markdownScrollAxes(horizontal, vertical)
                         .padding(start = 14.dp, end = 14.dp, top = 3.dp, bottom = 14.dp),
                     color = ReadingStyle.ink,
                     fontFamily = DshaFonts.mono,
@@ -324,6 +339,23 @@ private fun MarkdownCode(block: MarkdownBlock.Code) {
 private fun MarkdownImage(block: MarkdownBlock.Image) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
+    if (!LocalInlineImagePreview.current) {
+        DshaInteractiveRow(
+            AppIcons.Image,
+            block.alt.ifBlank { "图片附件" },
+            "点击预览",
+            compact = true,
+            modifier = Modifier.testTag("markdown-image-file"),
+            onClick = {
+                if (MarkdownDocument.safeLink(block.url)) {
+                    if (block.url.startsWith("dsha://file/"))
+                        FilePreviewState.open(block.url.substringAfterLast('/'))
+                    else runCatching { uri.openUri(block.url) }
+                }
+            },
+        )
+        return
+    }
     var failed by remember(block.url) { mutableStateOf(false) }
     val permissions =
         remember(context) {
@@ -384,6 +416,10 @@ private fun MarkdownImage(block: MarkdownBlock.Image) {
             enabled = MarkdownDocument.safeLink(block.url),
         ) {
             Icon(AppIcons.Image, null, Modifier.size(17.dp))
-            Text(block.alt.ifBlank { "查看图片" }, Modifier.padding(start = 7.dp), fontSize = 13.sp)
+            DshaButtonLabel(
+                block.alt.ifBlank { "查看图片" },
+                Modifier.padding(start = 7.dp),
+                fontSize = 13.sp,
+            )
         }
 }

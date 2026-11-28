@@ -237,6 +237,7 @@ pre > code {
   margin: 12px 0 0;
 }
 .table-scroll {
+  overscroll-behavior-x: contain;
   overflow: auto;
   max-height: 360px;
 }
@@ -276,6 +277,8 @@ td code {
   font-size: 1.1em;
 }
 .katex-display {
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
   margin: 16px 0;
   overflow-x: auto;
   overflow-y: hidden;

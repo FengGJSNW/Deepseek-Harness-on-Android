@@ -2,8 +2,6 @@ package dev.deepseek.mobile
 
 import android.content.ContentUris
 import android.provider.MediaStore
-import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -20,17 +18,20 @@ class SettingsRefinementTest {
 
     @Test
     fun typographyPreviewStaysPinnedAndSliderRequiresDeliberateThumbDrag() {
-        ui.waitUntil(30000) { AssistantState.ready && DshaFonts.ready }
-        ui.runOnUiThread {
-            ui.activity.setContent {
-                MaterialTheme { FontEnvironment { SettingsScreen(onCreatePlugin = {}) {} } }
-            }
+        ui.waitUntil(40000) {
+            AssistantState.ready && DshaFonts.ready && AssistantState.sessions.isNotEmpty()
         }
-        ui.onNodeWithText("外观").performClick()
-        ui.onNodeWithText("字体").performClick()
+        ui.runOnUiThread {
+            resetTransientUiForTest()
+            SettingsPreferences.update("language", "zh")
+            AssistantState.appMode = "work"
+        }
+        ui.onNodeWithContentDescription("会话列表").performClick()
+        ui.onNodeWithContentDescription("设置").performClick()
+        ui.onNodeWithText("字体").performScrollTo().performClick()
         val preview = ui.onNodeWithTag("typography-preview")
         val y = preview.fetchSemanticsNode().boundsInRoot.top
-        val slider = ui.onNodeWithTag("typography-font-slider").performScrollTo()
+        ui.onNodeWithTag("typography-font-slider").performScrollTo().assertIsDisplayed()
         assertEquals(y, preview.fetchSemanticsNode().boundsInRoot.top, 1f)
         var initial = 0f
         ui.runOnUiThread { initial = FontSettings.scale }
