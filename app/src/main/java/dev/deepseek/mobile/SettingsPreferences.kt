@@ -49,10 +49,10 @@ internal object SettingsPreferences {
     var background by mutableStateOf("流体渐变")
         private set
 
-    var predictions by mutableStateOf(false)
+    var predictions by mutableStateOf(true)
         private set
 
-    var quick by mutableStateOf(false)
+    var quick by mutableStateOf(true)
         private set
 
     fun load(ctx: Context) {
@@ -69,8 +69,8 @@ internal object SettingsPreferences {
         lastMode = prefs.getString("lastMode", "").orEmpty()
         accent = prefs.getString("accent", "蓝").orEmpty()
         background = prefs.getString("background", "流体渐变").orEmpty()
-        predictions = prefs.getBoolean("predictions", false)
-        quick = prefs.getBoolean("quick", false)
+        predictions = prefs.getBoolean("predictions", true)
+        quick = prefs.getBoolean("quick", true)
     }
 
     private fun applicationLanguage(ctx: Context): String? {

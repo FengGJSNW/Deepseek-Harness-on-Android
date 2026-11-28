@@ -34,7 +34,7 @@ android {
             else "dev.deepseek.mobile.test"
         minSdk = 30
         targetSdk = 35
-        versionCode = 57
+        versionCode = 58
         versionName = "0.9.0 alpha 1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild { cmake { cppFlags += "-std=c++17" } }

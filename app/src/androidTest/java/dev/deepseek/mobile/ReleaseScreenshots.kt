@@ -105,8 +105,6 @@ class ReleaseScreenshots {
         capture("sandbox")
         screen { SettingsScreen(entry = "main", onCreatePlugin = {}, back = {}) }
         capture("settings")
-        screen { SettingsScreen(entry = "about", onCreatePlugin = {}, back = {}) }
-        capture("about")
         val store = NativeChatService.get(ui.activity).store
         val role = store.tx { store.edit("role", chatJson("name" to "小鲸", "bio" to "一起聊聊今天的新发现")) }
         val room = role.getString("room")
@@ -145,10 +143,6 @@ class ReleaseScreenshots {
             CompositionLocalProvider(LocalRoleChat provides client) { RoleChatScreen(true, {}) }
         }
         capture("chat")
-        screen {
-            CompositionLocalProvider(LocalRoleChat provides client) { RoleCreatePage({}, {}) }
-        }
-        capture("create-role")
         ui.runOnUiThread {
             client.close()
             job.cancel()

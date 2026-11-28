@@ -67,12 +67,19 @@ fun WhaleDock(
         // Drag bounds are read in the pointer/layout phases and do not restart a coroutine.
         bounds.maxY =
             (constraints.maxHeight - with(density) { UiTuning.PetSize.dp.toPx() }).coerceAtLeast(0f)
+        val toolHint =
+            AssistantState.appMode == "work" &&
+                (WorkToolbarHints.pending || WhaleCompanion.text == WorkToolbarHints.message)
+        val bubbleAllowed =
+            allowBubble &&
+                (!imeVisible || toolHint) &&
+                this.maxHeight >= if (WhaleCompanion.showBalance) 400.dp else 330.dp
+        LaunchedEffect(bubbleAllowed, toolHint, WorkToolbarHints.pending) {
+            if (bubbleAllowed && toolHint) WorkToolbarHints.showIntroduction()
+        }
         WhaleDockContent(
             width = constraints.maxWidth.toFloat(),
-            bubbleAllowed =
-                !imeVisible &&
-                    allowBubble &&
-                    this.maxHeight >= if (WhaleCompanion.showBalance) 400.dp else 330.dp,
+            bubbleAllowed = bubbleAllowed,
             maxDragY = maxDragY,
             wanderEnabled = wanderEnabled,
             keyboardVisible = imeVisible,

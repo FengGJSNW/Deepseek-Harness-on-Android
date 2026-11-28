@@ -30,6 +30,7 @@ internal val LocalWhaleStep = compositionLocalOf<MutableState<Rect>?> { null }
 internal class ToolShelf(
     initial: List<String>,
     initialOrder: List<String>,
+    val onDragCompleted: () -> Unit = {},
     val save: (List<String>, List<String>) -> Unit,
 ) {
     private var toolOrder by mutableStateOf((initialOrder + ToolIds).distinct())
@@ -52,7 +53,12 @@ internal class ToolShelf(
     var floating by mutableStateOf<String?>(null)
     var pickup by mutableStateOf(Offset.Zero)
 
-    fun start(id: String, point: Offset, center: Offset) {
+    private var dragStart = Offset.Zero
+    private var dragSlop = 0f
+
+    fun start(id: String, point: Offset, center: Offset, touchSlop: Float = 0f) {
+        dragStart = point
+        dragSlop = touchSlop
         pickup = center
         finger = point
         carrying = id
@@ -93,12 +99,14 @@ internal class ToolShelf(
         val tool = carrying ?: return
         val slot = home.width
         val insertion = insertionIndex(finger)
+        var accepted = false
         if (insertion != null) {
             val before = (remaining - tool).getOrNull(insertion)
             val reordered = (toolOrder - tool).toMutableList()
             reordered.add(before?.let { reordered.indexOf(it) } ?: reordered.size, tool)
             toolOrder = reordered
             place(tool, null)
+            accepted = true
         } else if (
             slot > 0 &&
                 finger.y in home.top..home.bottom &&
@@ -107,8 +115,10 @@ internal class ToolShelf(
         ) {
             val index = ((finger.x - home.right) / slot).toInt().coerceAtLeast(0)
             place(tool, index.coerceAtMost((capacity - 1).coerceAtLeast(0)))
+            accepted = true
         }
         carrying = null
+        if (accepted && (finger - dragStart).getDistance() > dragSlop) onDragCompleted()
     }
 }
 
@@ -118,8 +128,14 @@ internal fun rememberToolShelf(session: String): ToolShelf {
     return remember(session, context) {
         val prefs = context.getSharedPreferences("composer-tools", Context.MODE_PRIVATE)
         ToolShelf(
-            prefs.getString("pins", "").orEmpty().split(",").filter { it in ToolIds }.distinct(),
+            prefs
+                .getString("pins", "attach,access,terminal")
+                .orEmpty()
+                .split(",")
+                .filter { it in ToolIds }
+                .distinct(),
             prefs.getString("shelf-order", "").orEmpty().split(",").filter { it in ToolIds },
+            onDragCompleted = WorkToolbarHints::completeDrag,
         ) { pins, order ->
             prefs
                 .edit()

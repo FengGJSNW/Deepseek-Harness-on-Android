@@ -36,6 +36,7 @@ internal fun Modifier.composerToolGesture(
                     id,
                     plane.localToRoot(local),
                     plane.localToRoot(Offset(plane.size.width / 2f, plane.size.height / 2f)),
+                    viewConfiguration.touchSlop,
                 )
                 lift()
             }

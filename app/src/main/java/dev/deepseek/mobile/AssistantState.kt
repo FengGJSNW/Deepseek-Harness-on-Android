@@ -246,6 +246,7 @@ object AssistantState {
         context = ctx.applicationContext
         SettingsPreferences.load(ctx)
         ExperienceSettings.initialize(ctx)
+        WorkToolbarHints.initialize(ctx)
         TeamState.load(ctx)
         credentials.clear()
         policy = ConnectionPolicy()

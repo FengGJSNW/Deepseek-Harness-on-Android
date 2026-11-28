@@ -54,7 +54,9 @@ object WhaleCompanion {
         val candidates =
             ExperienceSettings.phrases.filter { ExperienceSettings.matches(it.condition) }
         val phrase = candidates.getOrNull((touches - 1).mod(candidates.size.coerceAtLeast(1)))
-        if (phrase != null) {
+        if (AssistantState.appMode == "work" && WorkToolbarHints.shouldRemind()) {
+            react("wave", WorkToolbarHints.message)
+        } else if (phrase != null) {
             reactTemplate(
                 if (AssistantState.busy) "think" else "happy",
                 phrase.text,

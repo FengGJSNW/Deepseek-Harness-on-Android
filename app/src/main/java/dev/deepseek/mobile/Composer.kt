@@ -127,6 +127,7 @@ internal fun Composer(
                             ToolboxSlot(shelf, toolboxPress) {
                                 menu = ""
                                 shelf.open = !shelf.open
+                                if (shelf.open) WorkToolbarHints.requestIntroduction()
                             }
                             shelf.pins.take(capacity).forEach { tool -> key(tool) { tools(tool) } }
                             Spacer(Modifier.weight(1f))

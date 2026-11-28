@@ -145,7 +145,7 @@ fun WhalePet(
     LaunchedEffect(Unit) {
         if (!inspecting && pet.revision == 0) {
             delay(500)
-            if (AssistantState.running == null) pet.react("idle", "哦鲸鲸…")
+            if (AssistantState.running == null && pet.revision == 0) pet.react("idle", "哦鲸鲸…")
         }
     }
     val quiet = pet.resting && AssistantState.running == null

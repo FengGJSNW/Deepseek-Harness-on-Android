@@ -19,10 +19,10 @@ import kotlinx.coroutines.delay
 
 internal data class PetMotionSettings(
     val movement: Float = 20f,
-    val damping: Float = .27f,
-    val interval: Int = 600,
-    val rate: Float = .55f,
-    val pressUnits: Int = 5,
+    val damping: Float = .25f,
+    val interval: Int = 580,
+    val rate: Float = .5f,
+    val pressUnits: Int = 3,
 )
 
 internal suspend fun Animatable<Float, AnimationVector1D>.playPetBounce(
